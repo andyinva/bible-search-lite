@@ -10,6 +10,8 @@ subject_manager.py
 subject_verse_manager.py
 subject_comment_manager.py
 export_dialog.py
+translation_compare.py
+verse_evaluator.py
 VERSION.txt
 SEARCH_OPERATORS.md
 bible_search_ui/__init__.py

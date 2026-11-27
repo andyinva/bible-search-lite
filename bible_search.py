@@ -151,25 +151,109 @@ class BibleSearch:
         except Exception as e:
             print(f"Error loading translations: {e}")
     
+    # A verse reference is: book name, chapter, colon, then one or more
+    # verses or verse ranges separated by commas.  Examples that match:
+    #     Ezk 7:15            one verse
+    #     Ezk 7:15-20         a run of verses (spaces around the dash are fine)
+    #     Ezk 7:15 - 20
+    #     Ezk 7:15, 16        a list of verses
+    #     Ezk 7:15-17, 20     runs and single verses mixed
+    #     Ezk 7:25 - 8:3      a run that crosses into the next chapter
+    #     1 Sam 3:1-4         numbered books
+    #     Ezk 7               a whole chapter (see _CHAPTER_PATTERN below)
+    #     Dan 11:*            a whole chapter, written with a star for "every verse"
+    # The book is one or more words, optionally starting with a number.
+    # One "piece" is a verse or a run:  15   15-20   8:3   7:25-8:3
+    _REFERENCE_POINT = r'(?:\d+\s*:\s*)?\d+'                    # "20" or "8:3"
+    _REFERENCE_DASH = r'\s*[-\u2013\u2014]\s*'                  # dash with optional spaces
+    _REFERENCE_PIECE = _REFERENCE_POINT + r'(?:' + _REFERENCE_DASH + _REFERENCE_POINT + r')?'
+    _REFERENCE_PATTERN = re.compile(
+        r'^\s*((?:\d\s*)?[a-zA-Z]+(?:\s+[a-zA-Z]+)*)\.?\s*'     # book
+        r'(\d+)\s*:\s*'                                          # chapter and colon
+        r'(\d+(?:' + _REFERENCE_DASH + _REFERENCE_POINT + r')?'   # first verse or run
+        r'(?:\s*,\s*' + _REFERENCE_PIECE + r')*)\s*$')           # more after commas
+
+    # A whole chapter, written in either of two ways:
+    #     Ezk 7       book name and chapter number with no verse
+    #     Dan 11:*    chapter, colon and a star meaning "every verse"
+    # Because two plain words can look like the first form ("the 7"), the
+    # book must be a real abbreviation or the start of a real book name
+    # (see _strict_book_name) before it counts.
+    _CHAPTER_PATTERN = re.compile(
+        r'^\s*((?:\d\s*)?[a-zA-Z]+(?:\s+[a-zA-Z]+)*)\.?'    # book
+        r'(?:\s+(\d+)'                                       # "Ezk 7"
+        r'|\s*(\d+)\s*:\s*\*)\s*$')                          # "Dan 11:*"
+
+    def _strict_book_name(self, book_input: str) -> Optional[str]:
+        """
+        Match a book name strictly, for whole-chapter references.
+
+        Accepts a known abbreviation ("ezk", "1sa") or the beginning of a
+        full book name of at least three letters ("ezek", "gene").
+        Unlike normalize_book_name it does NOT accept a word that merely
+        appears somewhere inside a book name, so ordinary search words
+        are not mistaken for books.
+
+        Returns:
+            The full book name, or None.
+        """
+        text = book_input.lower().strip()
+        compact = text.replace(' ', '')
+        if compact in self.book_abbreviations:
+            return self.book_abbreviations[compact]
+        if len(compact) >= 3:
+            for full_name in self.book_abbreviations.values():
+                if full_name.lower().replace(' ', '').startswith(compact):
+                    return full_name
+        return None
+
+    def _parse_chapter_reference(self, query: str) -> Optional[Dict]:
+        """
+        Parse a whole-chapter reference such as "Ezk 7" or "Dan 11:*".
+
+        Returns:
+            dict in the same form as parse_verse_reference, covering every
+            verse of the chapter, or None when the query is not one.
+        """
+        match = self._CHAPTER_PATTERN.match(self._clean_reference_text(query))
+        if not match:
+            return None
+        book = self._strict_book_name(match.group(1))
+        if not book:
+            return None
+        # The chapter number is in group 2 ("Ezk 7") or group 3 ("Dan 11:*")
+        chapter = int(match.group(2) or match.group(3))
+        # Verse 1 to 999 takes in the whole chapter, however long it is
+        return {
+            'book': book,
+            'ranges': [(chapter, 1, chapter, 999)],
+            'chapter': chapter,
+            'start_verse': 1,
+            'end_verse': 999,
+        }
+
+    @staticmethod
+    def _clean_reference_text(query: str) -> str:
+        """
+        Tidy a query before testing whether it is a verse reference.
+
+        Quotation marks are dropped, so  "Ezk 7:15", 16  is read the same
+        as  Ezk 7:15, 16.
+        """
+        return re.sub(r'["\u201c\u201d]', '', query).strip()
+
     def detect_search_type(self, query: str) -> str:
         """Detect if search is for words or verse reference."""
-        # Remove leading/trailing whitespace
-        query = query.strip()
-        
-        # Check for verse reference patterns
-        # Pattern 1: Gen 1:1, Genesis 1:1, etc.
-        verse_pattern = r'^([a-zA-Z]+)\s*(\d+):(\d+)(?:-(\d+))?$'
-        if re.match(verse_pattern, query):
+        if self._REFERENCE_PATTERN.match(self._clean_reference_text(query)):
             return "verse_reference"
-        
-        # Pattern 2: 1 Samuel 1:1, 2 Kings 3:4, etc.
-        verse_pattern_2 = r'^(\d+\s*[a-zA-Z]+)\s*(\d+):(\d+)(?:-(\d+))?$'
-        if re.match(verse_pattern_2, query):
+
+        # A whole chapter such as "Ezk 7" (only when the book is real)
+        if self._parse_chapter_reference(query):
             return "verse_reference"
-        
+
         # Otherwise it's a word search
         return "word_search"
-    
+
     def normalize_book_name(self, book_input: str) -> Optional[str]:
         """Convert book name or abbreviation to standard form."""
         book_input = book_input.lower().strip()
@@ -194,39 +278,92 @@ class BibleSearch:
         return None
     
     def parse_verse_reference(self, query: str) -> Optional[Dict]:
-        """Parse verse reference into components."""
-        # Pattern for references like "Gen 1:1" or "Gen 1:1-9"
-        pattern1 = r'^([a-zA-Z]+)\s*(\d+):(\d+)(?:-(\d+))?$'
-        match = re.match(pattern1, query.strip())
-        
-        if match:
-            book_part, chapter, start_verse, end_verse = match.groups()
-            book = self.normalize_book_name(book_part)
-            if book:
-                return {
-                    'book': book,
-                    'chapter': int(chapter),
-                    'start_verse': int(start_verse),
-                    'end_verse': int(end_verse) if end_verse else int(start_verse)
-                }
-        
-        # Pattern for numbered books like "1 Samuel 1:1"
-        pattern2 = r'^(\d+\s*[a-zA-Z]+)\s*(\d+):(\d+)(?:-(\d+))?$'
-        match = re.match(pattern2, query.strip())
-        
-        if match:
-            book_part, chapter, start_verse, end_verse = match.groups()
-            book = self.normalize_book_name(book_part)
-            if book:
-                return {
-                    'book': book,
-                    'chapter': int(chapter),
-                    'start_verse': int(start_verse),
-                    'end_verse': int(end_verse) if end_verse else int(start_verse)
-                }
-        
-        return None
-    
+        """
+        Parse a verse reference into its parts.
+
+        Handles a single verse, a run of verses, a list of verses, and a
+        run that crosses a chapter (see the examples above
+        _REFERENCE_PATTERN).
+
+        Returns:
+            dict or None: None when the query is not a reference or the
+            book is not known.  Otherwise:
+                'book'    full book name
+                'ranges'  list of (start_chapter, start_verse,
+                                   end_chapter, end_verse) tuples, one
+                          for each verse or run asked for
+                'chapter', 'start_verse', 'end_verse'
+                          the first range, kept for older code
+        """
+        match = self._REFERENCE_PATTERN.match(self._clean_reference_text(query))
+        if not match:
+            # Not chapter:verse; it may still be a whole chapter ("Ezk 7")
+            return self._parse_chapter_reference(query)
+
+        book_part, chapter_text, pieces_text = match.groups()
+        book = self.normalize_book_name(book_part)
+        if not book:
+            return None
+
+        def read_point(text, current_chapter):
+            """Read "20" or "8:3" as (chapter, verse)."""
+            if ':' in text:
+                chapter_part, verse_part = text.split(':')
+                return int(chapter_part), int(verse_part)
+            return current_chapter, int(text)
+
+        ranges = []
+        chapter = int(chapter_text)      # the chapter a bare verse number belongs to
+        for piece in pieces_text.split(','):
+            # Split a run at its dash:  "15 - 20"  ->  "15" and "20"
+            ends = re.split(r'[-\u2013\u2014]', piece.replace(' ', ''))
+            start_chapter, start_verse = read_point(ends[0], chapter)
+            if len(ends) > 1:
+                end_chapter, end_verse = read_point(ends[1], start_chapter)
+            else:
+                end_chapter, end_verse = start_chapter, start_verse
+            # A run typed backwards (20-15) is turned the right way round
+            if (end_chapter, end_verse) < (start_chapter, start_verse):
+                start_chapter, start_verse, end_chapter, end_verse = (
+                    end_chapter, end_verse, start_chapter, start_verse)
+            ranges.append((start_chapter, start_verse, end_chapter, end_verse))
+            # Later bare verse numbers continue in the chapter we ended in
+            chapter = end_chapter
+
+        return {
+            'book': book,
+            'ranges': ranges,
+            'chapter': ranges[0][0],
+            'start_verse': ranges[0][1],
+            'end_verse': ranges[0][3] if ranges[0][2] == ranges[0][0] else ranges[0][1],
+        }
+
+    @staticmethod
+    def normalize_plus_operator(query: str) -> str:
+        """
+        Turn the + sign into AND, so  new + spirit + Christ  searches for
+        verses holding all three words.  Spaces around the + are optional
+        (new+spirit works too).  A + inside a "quoted phrase" is left alone.
+
+        Args:
+            query: The search text as typed.
+
+        Returns:
+            The query with each + outside quotes replaced by " AND ".
+        """
+        if '+' not in query:
+            return query
+        # Split into quoted and unquoted stretches; only change the unquoted
+        parts = re.split(r'("[^"]*")', query)
+        for i, part in enumerate(parts):
+            if not part.startswith('"'):
+                parts[i] = re.sub(r'\s*\++\s*', ' AND ', part)
+        result = ''.join(parts).strip()
+        # A + at the very start or end leaves a stray AND; remove it
+        result = re.sub(r'^(?:AND\s+)+', '', result)
+        result = re.sub(r'(?:\s+AND)+$', '', result)
+        return result
+
     def convert_wildcard_to_sql(self, word: str) -> str:
         """Convert wildcard patterns to SQL LIKE patterns."""
         # Replace * with % (any characters)
@@ -938,6 +1075,9 @@ class BibleSearch:
             enabled_translations = [t.abbreviation for t in self.translations if t.enabled]
 
         search_type = self.detect_search_type(query)
+        if search_type != "verse_reference":
+            # "new + spirit + Christ" means the same as "new AND spirit AND Christ"
+            query = self.normalize_plus_operator(query)
         results = []
 
         try:
@@ -1005,32 +1145,39 @@ class BibleSearch:
 
         results = []
 
+        # One condition per verse or run asked for.  Each says "at or after
+        # the starting chapter:verse AND at or before the ending
+        # chapter:verse", which also covers a run that crosses a chapter.
+        # The conditions are joined with OR, so a list such as
+        # "Ezk 7:15-17, 20" brings back every verse named.
+        range_condition = (
+            "((v.chapter > ? OR (v.chapter = ? AND v.verse_number >= ?))"
+            " AND (v.chapter < ? OR (v.chapter = ? AND v.verse_number <= ?)))")
+        range_sql = " OR ".join([range_condition] * len(verse_ref['ranges']))
+        range_values = []
+        for start_chapter, start_verse, end_chapter, end_verse in verse_ref['ranges']:
+            range_values += [start_chapter, start_chapter, start_verse,
+                             end_chapter, end_chapter, end_verse]
+
         for translation in self.translations:
             if translation.abbreviation not in enabled_translations:
                 continue
 
             try:
                 # Query using normalized database structure
-                sql = """
-                SELECT b.abbreviation, v.chapter, v.verse_number, vt.text
+                sql = f"""
+                SELECT DISTINCT b.abbreviation, v.chapter, v.verse_number, vt.text
                 FROM books b
                 JOIN verses v ON b.id = v.book_id
                 JOIN verse_texts vt ON v.id = vt.verse_id
                 JOIN translations t ON vt.translation_id = t.id
                 WHERE LOWER(b.name) = LOWER(?)
                 AND t.abbreviation = ?
-                AND v.chapter = ?
-                AND v.verse_number BETWEEN ? AND ?
-                ORDER BY v.verse_number
+                AND ({range_sql})
+                ORDER BY v.chapter, v.verse_number
                 """
 
-                cursor.execute(sql, (
-                    verse_ref['book'],
-                    translation.abbreviation,
-                    verse_ref['chapter'],
-                    verse_ref['start_verse'],
-                    verse_ref['end_verse']
-                ))
+                cursor.execute(sql, [verse_ref['book'], translation.abbreviation] + range_values)
 
                 rows = cursor.fetchall()
                 for row in rows:
@@ -1311,6 +1458,13 @@ class BibleSearch:
         if not hasattr(self, '_wildcard_terms') or not self._wildcard_terms:
             return True
 
+        # For a query with OR, _contains_exact_quoted_terms has already
+        # tested the wildcard terms together with the other terms (it has
+        # to, because "war" OR "sing*" must accept a verse with "war" and
+        # no "sing..." word). Nothing more to check here in that case.
+        if getattr(self, '_or_query_checked', False):
+            return True
+
         case_sensitive = getattr(self, '_wildcard_case_sensitive', False)
         flags = 0 if case_sensitive else re.IGNORECASE
 
@@ -1372,7 +1526,24 @@ class BibleSearch:
         return all(matches)
 
     def _contains_exact_quoted_terms(self, text: str, query: str, case_sensitive: bool) -> bool:
-        """Check if text contains all quoted terms as exact word matches."""
+        """
+        Check that a verse really satisfies the quoted terms of the query.
+
+        The database search uses a loose "contains these letters" test,
+        so a search for "war" also brings back verses with "warfare" or
+        "toward".  This method is the second, exact check: a quoted term
+        must appear as a whole word.
+
+        AND and OR are honoured.  For  "war" OR "wars"  a verse passes
+        when it has EITHER word.  (This method used to demand every
+        quoted term whatever the operator, so an OR search between
+        quoted words returned only the verses holding all of them.)
+
+        Rules, matching the way the database query is built:
+            - words side by side, or joined with AND or +, must all match
+            - OR separates alternatives; AND binds tighter than OR
+            - parentheses group, e.g. ("war" OR "wars") AND peace
+        """
         # Extract quoted terms from query
         quoted_terms = re.findall(r'"([^"]*)"', query)
 
@@ -1380,25 +1551,116 @@ class BibleSearch:
             # No quoted terms, so no filtering needed
             return True
 
-        # Check each quoted term for exact word match
-        for term in quoted_terms:
+        # Tells _matches_wildcard_word_boundaries whether this method has
+        # already tested the wildcard terms (only for queries with OR)
+        self._or_query_checked = False
+
+        flags = 0 if case_sensitive else re.IGNORECASE
+        # The database stores apostrophes as U+2019; compare like with like
+        text = text.replace("'", "\u2019")
+        query = query.replace("'", "\u2019")
+
+        def exact_word(term):
+            """True when a quoted term appears in the verse as a whole word."""
             if not term.strip():
-                continue
-
-            # Skip quoted wildcards - they're handled by _matches_wildcard_word_boundaries
-            # "sing*" should be filtered by wildcard matching, not exact matching
+                return True
+            # Quoted wildcards ("sing*") are checked separately by
+            # _matches_wildcard_word_boundaries, so they pass here
             if '*' in term or '%' in term or '?' in term:
-                continue
+                return True
+            return re.search(r'\b' + re.escape(term) + r'\b', text, flags) is not None
 
-            # Create word boundary pattern for non-wildcard quoted terms
-            pattern = r'\b' + re.escape(term) + r'\b'
-            flags = 0 if case_sensitive else re.IGNORECASE
+        # Queries using the special operators (> ordered words, ~N
+        # proximity, & placeholder, ! NOT) keep the original rule: every
+        # quoted term must be present.
+        has_or = re.search(r'\bOR\b', re.sub(r'"[^"]*"', '', query)) is not None
+        special = any(mark in query for mark in (' > ', '~', ' & ', '!'))
+        if not has_or or special:
+            return all(exact_word(term) for term in quoted_terms)
 
-            if not re.search(pattern, text, flags):
-                return False
+        # --- A query with OR: work out AND / OR properly -----------------
+        # Break the query into pieces: quoted terms, brackets, and words
+        tokens = re.findall(r'"[^"]*"|\(|\)|[^\s()]+', query)
+        position = 0
 
-        return True
-    
+        def wildcard_word(term):
+            """
+            True when a quoted wildcard term ("sing*", "*eth", "wom?n")
+            matches a word of the verse. Same rules as
+            _matches_wildcard_word_boundaries: * stands for any letters
+            within a word, ? for one letter.
+            """
+            pattern = '' if term[0] in '*%' else r'\b'
+            for char in term:
+                if char in '*%':
+                    pattern += r'\w*'
+                elif char == '?':
+                    pattern += r'\w'
+                else:
+                    pattern += re.escape(char)
+            return re.search(pattern + r'\b', text, flags) is not None
+
+        def atom_matches(token):
+            """Test one search term against the verse."""
+            if token.startswith('"') and token.endswith('"') and len(token) >= 2:
+                term = token[1:-1]
+                if term and ('*' in term or '%' in term or '?' in term):
+                    return wildcard_word(term)
+                return exact_word(term)
+            # An unquoted word matches anywhere, as in the database search
+            return re.search(re.escape(token), text, flags) is not None
+
+        def parse_or():
+            """alternative OR alternative OR ..."""
+            nonlocal position
+            result = parse_and()
+            while position < len(tokens) and tokens[position].upper() == 'OR':
+                position += 1
+                if position >= len(tokens) or tokens[position] == ')':
+                    break                  # an OR with nothing after it: ignore
+                right = parse_and()        # always read it, to move along
+                result = result or right
+            return result
+
+        def parse_and():
+            """term AND term ...  (terms side by side also mean AND)"""
+            nonlocal position
+            result = parse_term()
+            while position < len(tokens) and tokens[position] != ')' \
+                    and tokens[position].upper() != 'OR':
+                if tokens[position].upper() == 'AND':
+                    position += 1
+                    if position >= len(tokens):
+                        break
+                right = parse_term()
+                result = result and right
+            return result
+
+        def parse_term():
+            """A single search term, or a bracketed group."""
+            nonlocal position
+            if position >= len(tokens):
+                return True
+            token = tokens[position]
+            position += 1
+            if token == '(':
+                result = parse_or()
+                if position < len(tokens) and tokens[position] == ')':
+                    position += 1
+                return result
+            if token == ')' or token.upper() in ('AND', 'OR'):
+                return True      # stray operator: ignore it
+            return atom_matches(token)
+
+        try:
+            result = parse_or()
+            self._or_query_checked = True   # wildcard terms were tested above
+            return result
+        except Exception:
+            # If the query cannot be read this way, fall back to the
+            # original rule instead of losing the search
+            return all(exact_word(term) for term in quoted_terms)
+
     def _filter_unique_verses(self, results: List[SearchResult]) -> List[SearchResult]:
         """Filter to show only unique verses (highest priority translation)."""
         unique_results = {}

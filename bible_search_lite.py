@@ -256,15 +256,14 @@ class BibleSearchProgram(QMainWindow):
 
         # Context-sensitive buttons (will be created in setup_ui)
         self.tips_btn = None
-        self.copy_btn = None
-        self.export_btn = None
+        self.export_messages_btn = None
 
-        # Selection lock mode: when ANY boxes are checked, user must choose action
-        self.selection_locked = False
-        self.is_ctrl_a_selection = False  # True if selection was made via Ctrl+A
-        self.blink_timer = None
-        self.blink_state = False
-        self.blink_auto_stop_timer = None  # Timer to auto-stop blinking after inactivity
+        # NOTE: The old "selection lock" (blinking message in Window 1 and
+        # blocked clicks while boxes were checked) has been removed. Each
+        # verse window now shows its own selection bar with Copy, Export,
+        # Acquire, Select All and Clear All whenever one of its boxes is
+        # checked. See VerseListWidget.create_selection_bar() in
+        # bible_search_ui/ui/widgets.py and connect_selection_bar() below.
 
         # Initialize search controller
         self.search_controller = SearchController()
@@ -513,7 +512,9 @@ class BibleSearchProgram(QMainWindow):
         from PyQt6.QtWidgets import QTextEdit
         self.message_label = QTextEdit()
         self.message_label.setReadOnly(True)
-        self.message_label.setMaximumHeight(55)  # Limit height to exactly 3 lines
+        # The message text now fills whatever height Window 1 has (it used
+        # to be held to 3 lines). Drag the bar under Window 1 to see more.
+        self.message_label.setMinimumHeight(40)
         self.message_label.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.message_label.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.message_label.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
@@ -536,10 +537,96 @@ class BibleSearchProgram(QMainWindow):
         message_layout = QHBoxLayout(message_frame)
         message_layout.setContentsMargins(0, 0, 0, 0)
         message_layout.setSpacing(5)
-        message_layout.addWidget(self.message_label)
+        # Window 1 has two pages that share the same space:
+        #   page 0  Messages  the utility messages (self.message_label)
+        #   page 1  Ask AI    questions put to the AI about the search
+        #                     results, with its answers
+        # Keeping them apart means a conversation can be copied or saved
+        # without any search chatter in it. The "Messages" / "Ask AI"
+        # buttons in the title bar switch pages (see show_message_page).
+        from PyQt6.QtWidgets import QStackedWidget
+
+        # The conversation so far (questions and answers), read-only
+        self.chat_view = QTextEdit()
+        self.chat_view.setReadOnly(True)
+        self.chat_view.setMinimumHeight(40)
+        self.chat_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.chat_view.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
+        self.chat_view.setPlaceholderText(
+            "Run a Search or Compare, then type a question below and press Enter.\n"
+            "Tick the boxes of the verses you want the questions to focus on; "
+            "the other verses are sent as context.")
+        self.chat_view.setStyleSheet("""
+            QTextEdit {
+                background-color: white;
+                padding: 5px;
+                border: none;
+                font-family: inherit;
+            }
+        """)
+
+        # The question row under the conversation
+        self.ask_input = QLineEdit()
+        self.ask_input.setPlaceholderText("Ask a question about the verses in the Search Results window...")
+        self.ask_input.returnPressed.connect(self.on_ask_send)
+        self.ask_send_btn = QPushButton("Send")
+        self.ask_send_btn.setToolTip("Send the question (or press Enter)")
+        self.ask_send_btn.clicked.connect(self.on_ask_send)
+        self.ask_summarize_btn = QPushButton("Summarize")
+        self.ask_summarize_btn.setToolTip(
+            "Ask for the standard summary of the verses.\n"
+            "The wording of this request can be changed in Settings.")
+        self.ask_summarize_btn.clicked.connect(self.on_ask_summarize)
+        self.ask_chapter_cb = QCheckBox("Include whole chapter")
+        self.ask_chapter_cb.setChecked(True)
+        self.ask_chapter_cb.setToolTip(
+            "Also send the rest of the chapter(s) the verses come from, so the AI\n"
+            "can read them in context. Used when the verses come from 4 chapters or fewer.")
+        self.ask_chapter_cb.stateChanged.connect(lambda state: self.update_ask_status())
+        ask_row = QHBoxLayout()
+        ask_row.setContentsMargins(4, 2, 4, 0)
+        ask_row.setSpacing(5)
+        ask_row.addWidget(self.ask_input, stretch=1)
+        ask_row.addWidget(self.ask_send_btn)
+        ask_row.addWidget(self.ask_summarize_btn)
+        ask_row.addWidget(self.ask_chapter_cb)
+
+        # One small line saying what will be sent, and what the last
+        # question cost
+        self.ask_status_label = QLabel("")
+        self.ask_status_label.setStyleSheet("color: #666; font-size: 10px; padding: 0px 6px 2px 6px;")
+
+        ask_page = QWidget()
+        ask_page_layout = QVBoxLayout(ask_page)
+        ask_page_layout.setContentsMargins(0, 0, 0, 0)
+        ask_page_layout.setSpacing(0)
+        ask_page_layout.addWidget(self.chat_view, stretch=1)
+        ask_page_layout.addLayout(ask_row)
+        ask_page_layout.addWidget(self.ask_status_label)
+
+        self.message_stack = QStackedWidget()
+        self.message_stack.addWidget(self.message_label)   # page 0
+        self.message_stack.addWidget(ask_page)             # page 1
+        message_layout.addWidget(self.message_stack)
+
+        # --- Ask AI state (see verse_evaluator.py) ---
+        self.chat_markdown = ""            # every finished question and answer so far
+        self.conversation = None           # the Conversation now in progress
+        self.ask_worker = None             # background thread while a question is out
+        self.ask_pending = None            # details of the question now out
+        self.chat_cost_total = 0.0         # list-price cost of this program session's questions
+        self.eval_model_label = None       # chosen model; None = the default (lowest cost)
+        self.eval_instruction = None       # what Summarize asks; None = the standard instruction
+        self._splitter_before_eval = None  # window heights to put back after reading answers
 
         # Load More button (hidden by default, shown when there are more results)
-        self.load_more_btn = QPushButton("Load Next 300")
+        # How many verses are put into the Search Results window at a time.
+        # The first batch appears after a search; this button loads the
+        # next batch. The size can be changed in Settings (300 to 2000)
+        # and is saved in the config file. Bigger batches take longer to
+        # appear, because every verse row has to be built.
+        self.results_batch_size = 300
+        self.load_more_btn = QPushButton(f"Load Next {self.results_batch_size}")
         self.load_more_btn.setVisible(False)
         self.load_more_btn.clicked.connect(self.load_more_results_batch)
         self.load_more_btn.setStyleSheet("""
@@ -556,10 +643,47 @@ class BibleSearchProgram(QMainWindow):
         """)
         message_layout.addWidget(self.load_more_btn)
 
+        # Page buttons for Window 1 (Messages / Ask AI). The one for the
+        # page on show is drawn green.
+        self.messages_page_btn = self.create_title_button("Messages")
+        self.ask_page_btn = self.create_title_button("Ask AI")
+        for page_button in (self.messages_page_btn, self.ask_page_btn):
+            page_button.setCheckable(True)
+            page_button.setStyleSheet(page_button.styleSheet() + """
+                QPushButton:checked {
+                    background-color: #4CAF50;
+                    color: white;
+                    border: 1px solid #45a049;
+                    font-weight: bold;
+                }
+            """)
+        self.messages_page_btn.setChecked(True)
+        self.messages_page_btn.setToolTip("Show the program's messages")
+        self.ask_page_btn.setToolTip("Ask the AI questions about the search results")
+        self.messages_page_btn.clicked.connect(lambda: self.show_message_page('messages'))
+        self.ask_page_btn.clicked.connect(lambda: self.show_message_page('ask'))
+
+        # Buttons that act on the conversation. They are only shown while
+        # the Ask AI page is on show.
+        self.chat_copy_btn = self.create_title_button("Copy Chat")
+        self.chat_copy_btn.setToolTip("Copy the questions and answers to the clipboard")
+        self.chat_copy_btn.clicked.connect(self.on_copy_chat)
+        self.chat_save_btn = self.create_title_button("Save Chat")
+        self.chat_save_btn.setToolTip("Save the questions and answers to a file")
+        self.chat_save_btn.clicked.connect(self.on_save_chat)
+        self.chat_clear_btn = self.create_title_button("Clear Chat")
+        self.chat_clear_btn.setToolTip("Remove the questions and answers and start afresh")
+        self.chat_clear_btn.clicked.connect(self.on_clear_chat)
+        for chat_button in (self.chat_copy_btn, self.chat_save_btn, self.chat_clear_btn):
+            chat_button.setVisible(False)
+
         # Create context-sensitive buttons
         self.tips_btn = self.create_title_button("Help")
-        self.copy_btn = self.create_title_button("Copy")
-        self.export_btn = self.create_title_button("Export")
+        # Copy and Export for checked verses now live on each window's
+        # selection bar. The only export left up here is the Messages
+        # database, which has nothing to do with check boxes.
+        self.export_messages_btn = self.create_title_button("Export Messages")
+        self.export_messages_btn.setToolTip("Export the messages database to a file or printer")
 
         # Create toggle button for Windows 4 & 5
         self.subject_toggle_btn = QPushButton("📑")  # Document icon
@@ -572,7 +696,9 @@ class BibleSearchProgram(QMainWindow):
         # Initial styling (unchecked state)
         self.update_subject_toggle_style(False)
 
-        message_buttons = [self.tips_btn, self.copy_btn, self.export_btn, self.subject_toggle_btn]
+        message_buttons = [self.messages_page_btn, self.ask_page_btn,
+                           self.chat_copy_btn, self.chat_save_btn, self.chat_clear_btn,
+                           self.tips_btn, self.export_messages_btn, self.subject_toggle_btn]
         message_section = SectionWidget("1. Message Window", message_frame,
                                        show_settings=True, title_buttons=message_buttons, main_window=self)
         self.main_splitter.addWidget(message_section)
@@ -584,7 +710,9 @@ class BibleSearchProgram(QMainWindow):
         search_verses.verse_navigation_requested.connect(self.on_verse_navigation)
         search_verses.selection_changed.connect(self.update_subject_acquire_button)
         search_verses.selection_changed.connect(self.update_window3_acquire_style)
-        search_verses.selection_changed.connect(self.update_copy_button_style)
+        self.connect_selection_bar(search_verses)  # Copy / Export / Acquire bar
+        # The Ask AI page shows which verses are the focus (the checked ones)
+        search_verses.selection_changed.connect(self.update_ask_status)
         self.verse_lists['search'] = search_verses
         self.selection_manager.register_window("search", search_verses)
 
@@ -598,7 +726,7 @@ class BibleSearchProgram(QMainWindow):
         reading_verses.verse_navigation_requested.connect(self.on_verse_navigation)
         reading_verses.selection_changed.connect(self.update_subject_acquire_button)
         reading_verses.selection_changed.connect(self.update_window3_acquire_style)
-        reading_verses.selection_changed.connect(self.update_copy_button_style)
+        self.connect_selection_bar(reading_verses)  # Copy / Export / Acquire bar
         self.verse_lists['reading'] = reading_verses
         self.selection_manager.register_window("reading", reading_verses)
 
@@ -766,53 +894,22 @@ class BibleSearchProgram(QMainWindow):
         else:
             self.send_btn.setStyleSheet(normal_style)
 
-    def update_copy_button_style(self):
-        """Update Copy button styling based on selections in Windows 2, 3, or 4"""
-        # Check if there are any selected verses in Windows 2, 3, or 4
-        search_count = self.verse_lists['search'].get_selected_count()
-        reading_count = self.verse_lists['reading'].get_selected_count()
-        subject_count = self.verse_lists.get('subject', None)
-        subject_count = subject_count.get_selected_count() if subject_count else 0
-
-        has_selections = (search_count > 0) or (reading_count > 0) or (subject_count > 0)
-
-        # Green style for title button (matches create_title_button style)
-        green_style = """
-            QPushButton {
-                background-color: #4CAF50;
-                color: white;
-                border: 1px solid #45a049;
-                border-radius: 3px;
-                padding: 2px 8px;
-                font-size: 10px;
-                font-weight: bold;
-            }
-            QPushButton:hover {
-                background-color: #45a049;
-                border: 1px solid #3d8b40;
-            }
+    def connect_selection_bar(self, verse_list):
         """
+        Connect one window's selection bar buttons to the main window.
 
-        # Normal title button style
-        normal_style = """
-            QPushButton {
-                background-color: white;
-                border: 1px solid #999;
-                border-radius: 3px;
-                padding: 2px 8px;
-                font-size: 10px;
-            }
-            QPushButton:hover {
-                background-color: #e0e0e0;
-                border: 1px solid #666;
-            }
+        Every VerseListWidget (Windows 2, 3 and 4) has a selection bar that
+        appears when a box is checked. The bar only emits signals; this
+        method wires those signals to the methods that do the work. Each
+        signal carries the window_id, so the action applies to that
+        window's checked verses and no other window's.
+
+        Args:
+            verse_list (VerseListWidget): The window whose bar to connect
         """
-
-        # Apply green style if selections exist, otherwise normal
-        if has_selections:
-            self.copy_btn.setStyleSheet(green_style)
-        else:
-            self.copy_btn.setStyleSheet(normal_style)
+        verse_list.copy_requested.connect(self.copy_checked_verses)
+        verse_list.export_requested.connect(self.export_checked_verses)
+        verse_list.acquire_requested.connect(self.acquire_from_window)
 
     def create_title_button(self, text):
         """Create a standardized button for section title bars"""
@@ -847,10 +944,8 @@ class BibleSearchProgram(QMainWindow):
         # Connect to placeholder methods (will add functionality later)
         if text == "Tips" or text == "Help":
             button.clicked.connect(self.on_tips_clicked)
-        elif text == "Copy":
-            button.clicked.connect(self.on_copy_clicked)
-        elif text == "Export":
-            button.clicked.connect(self.on_export_clicked)
+        elif text == "Export Messages":
+            button.clicked.connect(self.on_export_messages_clicked)
         return button
 
     def create_search_controls(self):
@@ -894,6 +989,39 @@ class BibleSearchProgram(QMainWindow):
         self.search_button = QPushButton("Search")
         self.search_button.clicked.connect(self.perform_search)
         self.search_button.setStyleSheet(self.get_button_style())  # Start gray (empty)
+
+        # Compare button: a second kind of search. It lists each King
+        # James verse once and shows underneath it how the other
+        # translations word that verse (see perform_compare_search).
+        self.compare_button = QPushButton("Compare")
+        self.compare_button.clicked.connect(self.perform_compare_search)
+        self.compare_button.setStyleSheet(self.get_button_style())
+        self.compare_button.setToolTip(
+            "Compare search: show each King James verse once, with the\n"
+            "different wording of the other translations underneath it")
+
+        # Ask button: opens the Ask AI page of Window 1, where questions
+        # can be put to Claude (an AI model) about the verses showing in
+        # this window. Needs an API key, entered under Settings.
+        # See on_ask_clicked and verse_evaluator.py.
+        self.ask_button = QPushButton("Ask")
+        self.ask_button.clicked.connect(self.on_ask_clicked)
+        self.ask_button.setStyleSheet(self.get_button_style())
+        self.ask_button.setToolTip(
+            "Ask the AI questions about the verses showing in this window.\n"
+            "Tick the verses you want to focus on; the rest are sent as context.\n"
+            "Needs an API key (Settings, Ask AI Settings).")
+
+        # --- Compare search state ---
+        self.compare_mode = False            # True while Window 2 shows compare results
+        self._compare_requested = False      # Set by the Compare button for one search
+        self.compare_base = "KJV"            # Translation everything is compared against
+        self.compare_translations = []       # Translations compared in the current results
+        self.compare_info = {}               # verse_id -> (verse key, found_in, match words)
+        self.compare_source = None           # ComparisonSource, created on first use
+        # Fold routine old/modern English differences together (thee/you,
+        # hath/has, LORD/Jehovah). Settings dialog toggle, saved in config.
+        self.compare_hide_routine = True
 
         clear_button = QPushButton("Clear")
         clear_button.clicked.connect(self.clear_search_and_reading)
@@ -942,6 +1070,8 @@ class BibleSearchProgram(QMainWindow):
         # Add left-side controls
         layout.addWidget(self.search_input)
         layout.addWidget(self.search_button)
+        layout.addWidget(self.compare_button)
+        layout.addWidget(self.ask_button)
         layout.addWidget(clear_button)
         layout.addWidget(self.translations_button)
         layout.addWidget(self.books_button)
@@ -1042,6 +1172,10 @@ class BibleSearchProgram(QMainWindow):
         self.send_btn.clicked.connect(self.on_send_to_subject)
         self.send_btn.setToolTip("Acquire checked verses to selected subject")
         layout.addWidget(self.send_btn)
+        # Acquire now lives on the selection bar of Windows 2 and 3, so
+        # everything to do with checked boxes is in one place. This old
+        # button is kept (other code still updates its state) but hidden.
+        self.send_btn.setVisible(False)
 
         # Stretch to push References dropdown to the right
         layout.addStretch()
@@ -1535,9 +1669,6 @@ class BibleSearchProgram(QMainWindow):
         self.search_input.setCurrentIndex(-1)
         self.search_input.lineEdit().clear()
 
-        # Stop blinking message if selection was locked
-        self.unlock_selection_mode()
-
         self.set_message("Search results, reading window, references, subjects, and book filter cleared")
 
     def show_translation_selector(self):
@@ -1598,6 +1729,11 @@ class BibleSearchProgram(QMainWindow):
         subject_checkbox.stateChanged.connect(lambda state: self.toggle_subject_features(state == 2))
         layout.addWidget(subject_checkbox)
 
+        # Ask AI: API key, model and the Summarize instruction
+        ai_settings_btn = QPushButton("Ask AI Settings (API key)...")
+        ai_settings_btn.clicked.connect(self.show_ask_settings)
+        layout.addWidget(ai_settings_btn)
+
         # Copy / Export options
         layout.addWidget(QLabel(""))  # Spacer
         copy_label = QLabel("Copy && Export Options:")
@@ -1612,6 +1748,35 @@ class BibleSearchProgram(QMainWindow):
         translation_code_checkbox.stateChanged.connect(
             lambda state: self.set_include_translation_code(state == 2))
         layout.addWidget(translation_code_checkbox)
+
+        # How many verses the Search Results window loads at a time
+        from PyQt6.QtWidgets import QComboBox as _QComboBox, QHBoxLayout as _QHBoxLayout
+        batch_row = _QHBoxLayout()
+        batch_row.addWidget(QLabel("Search results loaded at a time:"))
+        batch_combo = _QComboBox()
+        batch_choices = [300, 500, 1000, 2000]
+        if self.results_batch_size not in batch_choices:
+            batch_choices = sorted(batch_choices + [self.results_batch_size])
+        for size in batch_choices:
+            batch_combo.addItem(f"{size} verses", size)
+        batch_combo.setCurrentIndex(batch_choices.index(self.results_batch_size))
+        batch_combo.setToolTip(
+            "The first batch appears after a search; the Load Next button brings in the next.\n"
+            "Larger batches take longer to appear.")
+        batch_combo.currentIndexChanged.connect(
+            lambda index: self.set_results_batch_size(batch_combo.itemData(index)))
+        batch_row.addWidget(batch_combo)
+        batch_row.addStretch()
+        layout.addLayout(batch_row)
+
+        # Toggle for the Compare search: fold routine old/modern English
+        # differences together so only the real differences are listed.
+        compare_routine_checkbox = QCheckBox(
+            "Compare search: hide routine differences (thee/you, hath/has, LORD/Jehovah)")
+        compare_routine_checkbox.setChecked(self.compare_hide_routine)
+        compare_routine_checkbox.stateChanged.connect(
+            lambda state: self.set_compare_hide_routine(state == 2))
+        layout.addWidget(compare_routine_checkbox)
 
         # Close button
         layout.addWidget(QLabel(""))  # Spacer
@@ -1659,6 +1824,34 @@ class BibleSearchProgram(QMainWindow):
         if dialog.exec():
             self.title_font_size, self.verse_font_size = dialog.get_font_sizes()
             self.apply_font_settings()
+
+    def set_results_batch_size(self, size):
+        """
+        Change how many verses the Search Results window loads at a time
+        (Settings dialog drop-down). Takes effect on the next search and
+        on the next click of the Load Next button.
+
+        Args:
+            size (int): Number of verses per batch (300 to 2000).
+        """
+        self.results_batch_size = int(size)
+        self.load_more_btn.setText(f"Load Next {self.results_batch_size}")
+        self.set_message(f"Search results will load {self.results_batch_size} verses at a time")
+
+    def set_compare_hide_routine(self, hide):
+        """
+        Turn the folding of routine differences in the Compare search on
+        or off (Settings dialog checkbox). Takes effect on the next
+        Compare search.
+
+        Args:
+            hide (bool): True to treat thee/you, hath/has, LORD/Jehovah
+                and similar pairs as the same word; False to list them.
+        """
+        self.compare_hide_routine = hide
+        state_text = "hidden" if hide else "shown"
+        self.set_message(f"Routine differences will be {state_text} in the next Compare search")
+        self.debug_print(f"⚙️  Compare hide routine differences: {hide}")
 
     def set_include_translation_code(self, include):
         """
@@ -2695,13 +2888,524 @@ class BibleSearchProgram(QMainWindow):
                 verse_font.setBold(False)
                 verse_font.setPointSizeF(verse_size)  # Use setPointSizeF for fractional sizes
                 widget.text_label.setFont(verse_font)
+                # Keep the comparison lines (Compare search) in step
+                widget.update_comparison_font()
 
             # Recalculate verse heights after font change
             verse_list.update_item_sizes()
 
+    # ------------------------------------------------------------------
+    # Window 1 pages and Ask AI (questions about the search results)
+    # ------------------------------------------------------------------
+
+    def show_message_page(self, page):
+        """
+        Switch Window 1 between its Messages page and its Ask AI page.
+
+        When the Ask AI page is shown and Window 1 is only a few lines
+        tall, Window 1 is made taller so the answers can be read. The
+        earlier heights are put back on returning to Messages, unless the
+        dividers were moved by hand in the meantime.
+
+        Args:
+            page (str): 'messages' or 'ask'
+        """
+        on_ask = (page == 'ask')
+        self.message_stack.setCurrentIndex(1 if on_ask else 0)
+        self.messages_page_btn.setChecked(not on_ask)
+        self.ask_page_btn.setChecked(on_ask)
+        for chat_button in (self.chat_copy_btn, self.chat_save_btn, self.chat_clear_btn):
+            chat_button.setVisible(on_ask)
+
+        sizes = self.main_splitter.sizes()
+        if on_ask:
+            self.update_ask_status()
+            wanted = 340   # a readable height for a conversation, in pixels
+            if sizes and sizes[0] < wanted - 60 and self._splitter_before_eval is None:
+                extra = wanted - sizes[0]
+                # Take the extra height from Windows 2 and 3 in proportion
+                donors = [i for i in (1, 2) if i < len(sizes) and sizes[i] > 0]
+                donor_total = sum(sizes[i] for i in donors)
+                if donor_total > extra + 200:
+                    new_sizes = list(sizes)
+                    new_sizes[0] = wanted
+                    for i in donors:
+                        new_sizes[i] = sizes[i] - int(extra * sizes[i] / donor_total)
+                    self._splitter_before_eval = (list(sizes), new_sizes[0])
+                    self.main_splitter.setSizes(new_sizes)
+        elif self._splitter_before_eval is not None:
+            old_sizes, height_given = self._splitter_before_eval
+            self._splitter_before_eval = None
+            # Only put the heights back if Window 1 was not resized by hand
+            if sizes and abs(sizes[0] - height_given) <= 8:
+                self.main_splitter.setSizes(old_sizes)
+
+    def get_api_key_store(self):
+        """Return the object that reads and writes the API key file."""
+        from verse_evaluator import ApiKeyStore
+        if not hasattr(self, '_api_key_store'):
+            self._api_key_store = ApiKeyStore()
+        return self._api_key_store
+
+    def show_ask_settings(self):
+        """
+        Open the Ask AI Settings window (API key, model and the
+        instruction the Summarize button sends) and store what was entered.
+        """
+        from verse_evaluator import (AskSettingsDialog, DEFAULT_MODEL_LABEL,
+                                     DEFAULT_INSTRUCTION)
+        store = self.get_api_key_store()
+        dialog = AskSettingsDialog(
+            self, store.load(),
+            self.eval_model_label or DEFAULT_MODEL_LABEL,
+            self.eval_instruction or DEFAULT_INSTRUCTION,
+            store.path)
+        if not dialog.exec():
+            return   # Cancel: change nothing
+
+        try:
+            store.save(dialog.api_key())
+        except OSError as e:
+            QMessageBox.warning(self, "Ask AI Settings",
+                                f"The API key could not be saved:\n{e}")
+            return
+        self.eval_model_label = dialog.model_label()
+        self.eval_instruction = dialog.instruction()
+        if dialog.api_key():
+            self.set_message("Ask AI settings saved. Click Ask to put questions about the search results.")
+        else:
+            self.set_message("Ask AI settings saved (no API key entered).")
+
+    def on_ask_clicked(self):
+        """
+        Ask button (Window 2): open the Ask AI page of Window 1 and put
+        the cursor in the question box, ready to type.
+        """
+        self.show_message_page('ask')
+        self.ask_input.setFocus()
+
+        # Without a key nothing can be asked: explain and offer the settings
+        if not self.get_api_key_store().load():
+            reply = QMessageBox.question(
+                self, "Ask AI",
+                "Asking questions needs an API key from Anthropic (the makers of Claude).\n\n"
+                "Open the Ask AI Settings to enter one now?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes)
+            if reply == QMessageBox.StandardButton.Yes:
+                self.show_ask_settings()
+
+    def collect_verses_for_ai(self):
+        """
+        Gather what is showing in the Search Results window for the AI.
+
+        Returns:
+            tuple: (verses, focus_refs)
+              verses      one dict per verse, in the order shown, with
+                          'reference', 'text', 'translation', 'key'
+                          (book, chapter, verse) and, after a Compare
+                          search, 'summary' and 'detail' (the translation
+                          differences as plain text)
+              focus_refs  references of the verses whose boxes are
+                          checked, e.g. ["KJV Ezk 7:15", "KJV Ezk 7:16"]
+        """
+        from verse_evaluator import ContextBuilder
+        to_text = ContextBuilder.html_to_text
+
+        verses, focus_refs = [], []
+        for item, widget in self.verse_lists['search'].verse_items.values():
+            reference = widget.get_verse_reference(True)
+            verses.append({
+                'reference': reference,
+                'text': widget.get_clean_text(),
+                'translation': widget.translation,
+                'key': (widget.book_abbrev, widget.chapter, widget.verse_number),
+                'summary': to_text(widget.compare_summary_html),
+                'detail': to_text(widget.compare_detail_html),
+            })
+            if widget.is_selected():
+                focus_refs.append(reference)
+        return verses, focus_refs
+
+    def chapters_for_context(self, verses, focus_refs):
+        """
+        Decide which whole chapters to send along as context.
+
+        The chapters are those of the focus (checked) verses, or of all
+        the verses when none are checked. Nothing is added when the
+        "Include whole chapter" box is off, when the verses come from
+        more than a few chapters, or when a chapter is already complete
+        on screen.
+
+        Args:
+            verses (list): From collect_verses_for_ai().
+            focus_refs (list): References of the checked verses.
+
+        Returns:
+            list: Dicts with 'title' (e.g. "Ezk 7 (KJV)") and 'verses'
+            (list of (number, text)); empty when nothing is to be added.
+        """
+        from verse_evaluator import ChapterSource, MAX_CONTEXT_CHAPTERS
+
+        if not self.ask_chapter_cb.isChecked() or not verses:
+            return []
+
+        wanted = [v for v in verses if v['reference'] in focus_refs] or verses
+        chapter_keys = []
+        for verse in wanted:
+            chapter_key = (verse['key'][0], verse['key'][1])
+            if chapter_key not in chapter_keys:
+                chapter_keys.append(chapter_key)
+        if len(chapter_keys) > MAX_CONTEXT_CHAPTERS:
+            return []   # verses from all over: whole chapters would be too much
+
+        # Read the chapter in the KJV when the database has it, otherwise
+        # in the translation of the first verse shown
+        available = [t.abbreviation for t in self.search_controller.bible_search.translations]
+        translation = "KJV" if "KJV" in available else verses[0]['translation']
+
+        source = ChapterSource(self.search_controller.bible_search.database_path)
+        chapters = []
+        for book, chapter in chapter_keys:
+            try:
+                chapter_verses = source.chapter(translation, book, chapter)
+            except Exception as e:
+                self.debug_print(f"⚠️  Could not read {book} {chapter} for context: {e}")
+                continue
+            # Skip a chapter that is already complete on screen
+            on_screen = {v['key'][2] for v in verses
+                         if v['key'][:2] == (book, chapter) and v['translation'] == translation}
+            if chapter_verses and len(on_screen) < len(chapter_verses):
+                chapters.append({'title': f"{book} {chapter} ({translation})",
+                                 'verses': chapter_verses})
+        return chapters
+
+    def update_ask_status(self):
+        """
+        Refresh the small line under the question box that says what a
+        question would be about: how many verses are on screen, which
+        are the focus, and whether whole chapters will be added.
+        """
+        if self.message_stack.currentIndex() != 1:
+            return   # the Ask AI page is not on show
+        if self.ask_worker is not None and self.ask_worker.isRunning():
+            return   # leave the "waiting" text alone
+
+        verses, focus_refs = self.collect_verses_for_ai()
+        if not verses:
+            self.ask_status_label.setText("No verses in the Search Results window yet. Run a Search or Compare first.")
+            return
+
+        parts = [f"{len(verses)} verses on screen"]
+        if focus_refs:
+            shown = ", ".join(focus_refs[:6]) + (" ..." if len(focus_refs) > 6 else "")
+            parts.append(f"focus: {shown}")
+        else:
+            parts.append("no focus verses (tick boxes to set a focus)")
+        chapters = self.chapters_for_context(verses, focus_refs)
+        if chapters:
+            parts.append("with " + ", ".join(c['title'] for c in chapters))
+        if self.chat_cost_total > 0:
+            from verse_evaluator import format_cost
+            parts.append(f"questions so far: {format_cost(self.chat_cost_total)}")
+        self.ask_status_label.setText(" | ".join(parts))
+
+    def on_ask_summarize(self):
+        """Summarize button: ask the standard summary question."""
+        from verse_evaluator import DEFAULT_INSTRUCTION
+        self.send_question(self.eval_instruction or DEFAULT_INSTRUCTION)
+
+    def on_ask_send(self):
+        """Send button / Enter key: send the question in the question box."""
+        question = self.ask_input.text().strip()
+        if question:
+            self.send_question(question)
+
+    def send_question(self, question):
+        """
+        Send a question about the verses in Window 2 to Claude.
+
+        The first question about a set of verses starts a new
+        conversation and carries the verses with it. Later questions
+        about the same verses continue that conversation. A new search
+        (different verses on screen) starts a new conversation.
+
+        The request runs in a background thread (AskWorker); the answer
+        arrives in on_ask_succeeded() or on_ask_failed().
+
+        Args:
+            question (str): The question to ask.
+        """
+        from datetime import datetime
+        from verse_evaluator import (ClaudeClient, AskWorker, ContextBuilder,
+                                     Conversation, MODELS, DEFAULT_MODEL_LABEL,
+                                     estimate_tokens, cost_in_dollars, format_cost)
+
+        if self.ask_worker is not None and self.ask_worker.isRunning():
+            self.ask_status_label.setText("Still waiting for the last answer. Please wait.")
+            return
+
+        verses, focus_refs = self.collect_verses_for_ai()
+        if not verses:
+            self.ask_status_label.setText("Nothing to ask about. Run a Search or Compare first.")
+            return
+
+        api_key = self.get_api_key_store().load()
+        if not api_key:
+            self.on_ask_clicked()   # explains and offers the settings
+            return
+
+        model_label = self.eval_model_label if self.eval_model_label in MODELS else DEFAULT_MODEL_LABEL
+        search_term = getattr(self, 'current_search_query', '') or self.search_input.currentText().strip()
+
+        # Does this question belong to the conversation in progress? It
+        # does when the same verses are on screen as when it started.
+        signature = (tuple(v['reference'] for v in verses), self.compare_mode,
+                     self.ask_chapter_cb.isChecked())
+        conversation = self.conversation
+        heading = ""
+        if conversation is None or conversation.signature != signature:
+            chapters = self.chapters_for_context(verses, focus_refs)
+            context_text, verses_sent, level = ContextBuilder().build(
+                search_term, verses, compare_mode=self.compare_mode, chapters=chapters)
+            conversation = Conversation(context_text, signature)
+
+            # A long list costs more, so ask before sending it
+            if len(verses) > 100:
+                estimate = cost_in_dollars(model_label, estimate_tokens(len(context_text)), 2500)
+                reply = QMessageBox.question(
+                    self, "Ask AI",
+                    f"Send {verses_sent} verses to Claude with this question?\n\n"
+                    f"Model: {model_label}\n"
+                    f"Estimated cost of the first question: {format_cost(estimate)}",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes)
+                if reply != QMessageBox.StandardButton.Yes:
+                    return
+
+            # Heading for the new conversation, so a saved or copied chat
+            # explains itself: what was searched, when, and what was sent
+            facts = [datetime.now().strftime("%d %b %Y, %I:%M %p"), f"{verses_sent} verses"]
+            if verses_sent < len(verses):
+                facts[-1] += f" (of {len(verses)} shown)"
+            if self.compare_mode and level != "verses":
+                facts.append("with translation differences")
+            if chapters:
+                facts.append("chapter context: " + ", ".join(c['title'] for c in chapters))
+            facts.append(model_label.split(' (')[0])
+            heading = (f"## Questions about \"{search_term}\"\n\n"
+                       f"*{' | '.join(facts)}*\n\n")
+            if self.chat_markdown:
+                heading = "\n---\n\n" + heading
+
+        messages, question_as_sent = conversation.messages_for(question, focus_refs)
+
+        # How the question appears in the conversation on screen
+        shown_question = f"**You asked:** {question}\n\n"
+        if question_as_sent.startswith("FOCUS VERSES:"):
+            shown_question = f"*Focus: {', '.join(focus_refs)}*\n\n" + shown_question
+
+        self.ask_pending = {
+            'conversation': conversation,
+            'question': question,
+            'question_as_sent': question_as_sent,
+            'focus_refs': list(focus_refs),
+            'model_label': model_label,
+            'transcript': heading + shown_question,
+        }
+
+        client = ClaudeClient(api_key, MODELS[model_label][0])
+        self.ask_worker = AskWorker(client, messages, self)
+        self.ask_worker.succeeded.connect(self.on_ask_succeeded)
+        self.ask_worker.failed.connect(self.on_ask_failed)
+
+        # Show the question at once with a "waiting" line under it
+        self.show_chat(self.chat_markdown + self.ask_pending['transcript']
+                       + "*Waiting for the answer...*\n")
+        self.ask_input.clear()
+        self.set_ask_controls_enabled(False)
+        self.ask_status_label.setText(
+            f"Question sent to {model_label.split(' (')[0]}. This can take up to a minute...")
+        self.show_message_page('ask')
+        self.ask_worker.start()
+
+    def set_ask_controls_enabled(self, enabled):
+        """Enable or disable the question controls while a question is out."""
+        self.ask_send_btn.setEnabled(enabled)
+        self.ask_summarize_btn.setEnabled(enabled)
+        self.ask_input.setEnabled(enabled)
+        if enabled:
+            self.ask_input.setFocus()
+
+    def show_chat(self, markdown):
+        """Put conversation text on the Ask AI page and scroll to its end."""
+        self.chat_view.setMarkdown(markdown)
+        scrollbar = self.chat_view.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
+
+    def on_ask_succeeded(self, answer, usage):
+        """
+        The answer came back: add the question and answer to the
+        conversation and show what the question cost.
+
+        Args:
+            answer (str): Claude's answer (Markdown text).
+            usage (dict): 'input_tokens' and 'output_tokens' used.
+        """
+        from verse_evaluator import cost_in_dollars, format_cost
+
+        info = self.ask_pending or {}
+        self.ask_pending = None
+        conversation = info.get('conversation')
+        if conversation is not None:
+            conversation.record(info['question_as_sent'], answer, info['focus_refs'])
+            self.conversation = conversation
+
+        self.chat_markdown += info.get('transcript', '') + answer.strip() + "\n\n"
+        self.show_chat(self.chat_markdown)
+        self.set_ask_controls_enabled(True)
+
+        tokens_in = usage.get('input_tokens', 0)
+        tokens_out = usage.get('output_tokens', 0)
+        cost = cost_in_dollars(info.get('model_label'), tokens_in, tokens_out)
+        self.chat_cost_total += cost
+        self.ask_status_label.setText(
+            f"Last question: {tokens_in:,} tokens sent, {tokens_out:,} received, "
+            f"{format_cost(cost)} at list price | questions so far: {format_cost(self.chat_cost_total)}"
+            f" | AI answers can be mistaken; check them against the verses")
+        # Keep a record in the message log without switching pages
+        self.log_message(f"Ask AI: question answered ({tokens_in:,} tokens in, {tokens_out:,} out, {format_cost(cost)})")
+
+    def on_ask_failed(self, reason):
+        """
+        The question did not get an answer: say why, and put the question
+        back in the box so it can be sent again.
+
+        Args:
+            reason (str): Plain-language explanation.
+        """
+        info = self.ask_pending or {}
+        self.ask_pending = None
+        self.show_chat(self.chat_markdown)          # take the unanswered question off
+        self.set_ask_controls_enabled(True)
+        self.ask_input.setText(info.get('question', ''))
+        self.ask_status_label.setText(f"⚠️ No answer: {reason}")
+        self.set_message(f"⚠️ Ask AI: {reason}")
+
+    def on_copy_chat(self):
+        """Copy Chat button: copy the questions and answers to the clipboard."""
+        text = self.chat_view.toPlainText().strip()
+        if not text:
+            self.ask_status_label.setText("There is nothing to copy yet")
+            return
+        self.copy_text_to_clipboard(text)
+        self.ask_status_label.setText("Questions and answers copied to the clipboard")
+
+    def on_save_chat(self):
+        """
+        Save Chat button: save the questions and answers to a file. The
+        file type is chosen in the save window: plain text, Markdown or a
+        web page.
+        """
+        import re
+        from PyQt6.QtWidgets import QFileDialog
+
+        if not self.chat_markdown.strip():
+            self.ask_status_label.setText("There is nothing to save yet")
+            return
+
+        # Suggest a file name built from the search words
+        term = re.sub(r"[^A-Za-z0-9]+", "_", getattr(self, 'current_search_query', '') or "").strip("_")
+        suggested = os.path.join(os.path.expanduser("~"), f"questions_{term or 'results'}.txt")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save Questions and Answers", suggested,
+            "Text file (*.txt);;Markdown file (*.md);;Web page (*.html)")
+        if not path:
+            return   # cancelled
+
+        if path.lower().endswith(".md"):
+            content = self.chat_markdown
+        elif path.lower().endswith((".html", ".htm")):
+            content = self.chat_view.toHtml()
+        else:
+            content = self.chat_view.toPlainText()
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(content)
+            self.ask_status_label.setText(f"Saved to {path}")
+        except OSError as e:
+            QMessageBox.warning(self, "Save Questions and Answers", f"Could not save the file:\n{e}")
+
+    def on_clear_chat(self):
+        """
+        Clear Chat button: remove the questions and answers. The next
+        question starts a new conversation.
+        """
+        if self.ask_worker is not None and self.ask_worker.isRunning():
+            self.ask_status_label.setText("Wait for the answer before clearing.")
+            return
+        self.chat_markdown = ""
+        self.conversation = None
+        self.chat_view.clear()
+        self.update_ask_status()
+
+    def perform_compare_search(self):
+        """
+        Run a Compare search (the Compare button).
+
+        A Compare search looks for the search terms in the King James
+        Version AND in the translations being compared. Every verse found
+        is then shown once, as the King James verse, with a line under it
+        that gives the different wording of the other translations. The
+        work of comparing is done in on_search_results_ready().
+        """
+        self._compare_requested = True
+        self.perform_search()
+
+    def get_compare_source(self):
+        """
+        Return the ComparisonSource that reads verse texts for comparing,
+        creating it the first time it is needed.
+        """
+        from translation_compare import ComparisonSource
+        if self.compare_source is None:
+            db_path = self.search_controller.bible_search.database_path
+            self.compare_source = ComparisonSource(db_path, self.compare_base)
+        return self.compare_source
+
+    def choose_compare_translations(self):
+        """
+        Decide which translations a Compare search compares with the KJV.
+
+        Rule: if translations other than the KJV are ticked in the
+        Translations dialog, those are used. If only the KJV is ticked,
+        the standard comparison set is used (modern-spelling translations;
+        see DEFAULT_COMPARE_TRANSLATIONS in translation_compare.py).
+
+        Returns:
+            list: Translation abbreviations, without the KJV. Empty when
+            the database has no KJV or nothing to compare it with.
+        """
+        from translation_compare import DEFAULT_COMPARE_TRANSLATIONS
+
+        available = self.get_compare_source().available_translations()
+        if self.compare_base not in available:
+            return []
+
+        ticked = [t for t in self.selected_translations
+                  if t != self.compare_base and t in available]
+        if ticked:
+            return ticked
+        return [t for t in DEFAULT_COMPARE_TRANSLATIONS if t in available]
+
     def perform_search(self):
         """Perform a Bible search using SearchController"""
         import time
+
+        # Was this search started by the Compare button? The request is
+        # good for one search only, so it is cleared straight away.
+        compare_requested = self._compare_requested
+        self._compare_requested = False
 
         self.debug_print(f"\n{'='*60}")
         self.debug_print(f"🔍 SEARCH BUTTON CLICKED")
@@ -2726,8 +3430,14 @@ class BibleSearchProgram(QMainWindow):
         for quoted in quoted_sections:
             unquoted_portion = unquoted_portion.replace(quoted, '', 1)
 
+        # A whole-chapter reference such as "Dan 11:*" uses the star to
+        # mean "every verse". That is not a word wildcard, so it is let
+        # through without quotation marks.
+        is_reference = (self.search_controller.bible_search.detect_search_type(search_term)
+                        == "verse_reference")
+
         # Now check if there are any wildcards in the unquoted portion
-        if '*' in unquoted_portion or '?' in unquoted_portion:
+        if not is_reference and ('*' in unquoted_portion or '?' in unquoted_portion):
             # Find the specific wildcard term to show in the message
             wildcard_match = re.search(r'(\w*[*?]+\w*)', unquoted_portion)
             if wildcard_match:
@@ -2797,6 +3507,32 @@ class BibleSearchProgram(QMainWindow):
         if is_verse_reference and self.unique_verse_cb.isChecked():
             self.debug_print(f"📖 Verse reference detected - automatically disabling 'Unique Verse' for this search")
 
+        # Normal search: use the ticked translations and check boxes
+        search_translations = self.selected_translations
+        abbreviate_setting = self.abbreviate_results_cb.isChecked()
+        self.compare_mode = False
+
+        if compare_requested:
+            # Compare search: look in the KJV and in every translation
+            # being compared, so a verse is found even when only another
+            # translation uses the searched-for word. Every match must be
+            # kept (no "Unique Verse") and the full verse text is needed
+            # (no "Abbreviate Results") for the comparison.
+            try:
+                self.compare_translations = self.choose_compare_translations()
+            except Exception as e:
+                self.compare_translations = []
+                self.debug_print(f"❌ Could not prepare Compare search: {e}")
+            if not self.compare_translations:
+                self.set_message("Compare search needs the KJV and at least one other translation in the database")
+                return
+            self.compare_mode = True
+            search_translations = [self.compare_base] + self.compare_translations
+            unique_verses_setting = False
+            abbreviate_setting = False
+            self.set_message(f"Compare search for: {search_term} "
+                             f"(KJV and {len(self.compare_translations)} other translations)...")
+
         self.debug_print(f"🚀 Calling search_controller.search()...")
 
         # Delegate to search controller
@@ -2805,8 +3541,8 @@ class BibleSearchProgram(QMainWindow):
                 search_term=search_term,
                 case_sensitive=self.case_sensitive_cb.isChecked(),
                 unique_verses=unique_verses_setting,
-                abbreviate_results=self.abbreviate_results_cb.isChecked(),
-                translations=self.selected_translations,
+                abbreviate_results=abbreviate_setting,
+                translations=search_translations,
                 book_filter=book_filter
             )
             self.debug_print(f"✅ search_controller.search() called successfully")
@@ -2881,6 +3617,10 @@ class BibleSearchProgram(QMainWindow):
         # Normalize apostrophes: Convert standard apostrophe (U+0027) to right single quotation mark (U+2019)
         # The database uses U+2019 for apostrophes
         search_query = search_query.replace("'", "\u2019")
+
+        # "new + spirit" means "new AND spirit" (see
+        # BibleSearch.normalize_plus_operator), so treat + the same way here
+        search_query = self.search_controller.bible_search.normalize_plus_operator(search_query)
 
         highlight_terms = []
 
@@ -3006,13 +3746,24 @@ class BibleSearchProgram(QMainWindow):
             verses = all_formatted_verses
             self.debug_print(f"🔍 No word filter active - loading ALL {len(verses)} results")
 
+        # Compare search: fold the matches from all translations into one
+        # King James verse per Bible verse (in Bible order)
+        if self.compare_mode:
+            try:
+                verses = self.build_compare_verses(verses)
+            except Exception as e:
+                self.debug_print(f"❌ ERROR building compare results: {e}")
+                import traceback
+                traceback.print_exc()
+                self.compare_mode = False   # fall back to the plain list
+
         # Clear previous results
         self.verse_lists['search'].clear_verses()
 
         # Smart loading: For large result sets, load in batches to prevent freezing
-        # Initial load: 300 verses (fast and responsive)
-        # User can scroll to load more, or refine search for better results
-        max_initial_load = 300
+        # Initial load: one batch of verses (300 unless changed in Settings)
+        # The Load Next button brings in the following batches
+        max_initial_load = self.results_batch_size
         verses_to_load = verses[:max_initial_load]
         remaining_verses = verses[max_initial_load:] if len(verses) > max_initial_load else []
 
@@ -3030,6 +3781,10 @@ class BibleSearchProgram(QMainWindow):
                 verse.text,
                 highlight_terms=highlight_terms
             )
+
+        # Compare search: add the comparison line under each verse shown
+        if self.compare_mode:
+            self.attach_comparisons(verses_to_load)
 
         # Store remaining verses for lazy loading
         self.remaining_search_results = remaining_verses
@@ -3077,6 +3832,123 @@ class BibleSearchProgram(QMainWindow):
             self.filtered_words = None
         self.update_filter_button_state()
 
+    def build_compare_verses(self, verses):
+        """
+        Turn the raw matches of a Compare search into one King James
+        verse per Bible verse.
+
+        The search looked in the KJV and in every compared translation,
+        so the same verse can come back many times, once per translation
+        that matched. Here those are folded together:
+
+          * the verse is shown with its KJV text (with the search words
+            highlighted when the KJV itself matched);
+          * when only other translations matched, their names are
+            remembered so the comparison line can say "Found in BSB, WEB";
+          * the words that matched are remembered so they can be
+            highlighted in the comparison line;
+          * the verses are put into Bible order.
+
+        Args:
+            verses (list): FormattedVerse objects from the search.
+
+        Returns:
+            list: FormattedVerse objects, one per Bible verse. Details
+            needed later are stored in self.compare_info by verse_id.
+        """
+        import re
+        from bible_search_ui.controllers.search_controller import FormattedVerse
+
+        source = self.get_compare_source()
+        marker = re.compile(r'\[([^\]]+)\](?:\{([^\}]+)\})?')   # [word] or [base]{ending}
+
+        # Gather the matches for each Bible verse
+        groups = {}
+        for verse in verses:
+            key = (verse.book_abbrev, verse.chapter, verse.verse)
+            group = groups.setdefault(key, {'base': None, 'found_in': [], 'words': set()})
+            # Words the search marked in this translation's text
+            for base_part, ending in marker.findall(verse.text or ""):
+                for word in (base_part + ending).lower().replace("\u2019", "'").split():
+                    group['words'].add(re.sub(r"[^a-z0-9']", "", word))
+            if verse.translation == self.compare_base:
+                group['base'] = verse
+            elif verse.translation not in group['found_in']:
+                group['found_in'].append(verse.translation)
+
+        # Bible order: book, then chapter, then verse
+        book_order = self.search_controller.bible_search.book_order
+        ordered_keys = sorted(groups, key=lambda k: (book_order.get(k[0], 999), k[1], k[2]))
+
+        self.compare_info = {}
+        compare_verses = []
+        for key in ordered_keys:
+            group = groups[key]
+            if group['base'] is not None:
+                # The KJV matched: keep its text with the highlight marks
+                text = group['base'].text
+                found_in = None
+            else:
+                # Only other translations matched: show the plain KJV verse
+                text = source.base_text(*key)
+                found_in = group['found_in']
+                if text is None:
+                    continue    # the KJV does not have this verse at all
+            verse_id = f"search_{len(compare_verses)}"
+            compare_verses.append(FormattedVerse(
+                verse_id=verse_id, translation=self.compare_base,
+                book_abbrev=key[0], chapter=key[1], verse=key[2], text=text))
+            self.compare_info[verse_id] = (key, found_in, group['words'])
+
+        self.debug_print(f"🔀 Compare search: {len(verses)} matches folded into {len(compare_verses)} KJV verses")
+        return compare_verses
+
+    def attach_comparisons(self, verses):
+        """
+        Work out and show the translation comparison for a batch of
+        verses that has just been added to Window 2.
+
+        For each verse the same verse is read in every compared
+        translation, lined up against the KJV wording, and the result is
+        shown under the verse as a one-line summary that can be opened
+        into the full list (see VerseItemWidget.set_comparison).
+
+        Args:
+            verses (list): FormattedVerse objects just put on screen.
+        """
+        from translation_compare import (VerseComparer, WordNormalizer,
+                                         ComparisonFormatter)
+
+        try:
+            source = self.get_compare_source()
+            comparer = VerseComparer(WordNormalizer(fold_routine=self.compare_hide_routine))
+            formatter = ComparisonFormatter()
+            search_list = self.verse_lists['search']
+
+            # Read all the needed verse texts with one database query
+            keys = [self.compare_info[v.verse_id][0] for v in verses
+                    if v.verse_id in self.compare_info]
+            texts = source.texts_for(keys, self.compare_translations)
+
+            for verse in verses:
+                if verse.verse_id not in self.compare_info:
+                    continue
+                key, found_in, match_words = self.compare_info[verse.verse_id]
+                base_text = source.base_text(*key) or verse.text
+                comparison = comparer.compare(base_text, texts.get(key, {}), self.compare_base)
+
+                summary = formatter.summary_html(comparison, match_words, found_in)
+                # The full list is only offered when there is something to list
+                detail = formatter.detail_html(comparison, match_words) if comparison.has_differences else ""
+                hidden = formatter.hidden_region_count(comparison, match_words)
+                search_list.set_verse_comparison(verse.verse_id, summary, detail, hidden)
+
+        except Exception as e:
+            # A problem with the comparison must never lose the search results
+            self.debug_print(f"❌ ERROR attaching comparisons: {e}")
+            import traceback
+            traceback.print_exc()
+
     def on_scroll_load_more(self, value):
         """Load more results when user scrolls near the bottom"""
         # Only load if there are remaining results
@@ -3118,7 +3990,7 @@ class BibleSearchProgram(QMainWindow):
             scroll_bar.valueChanged.disconnect(self.on_scroll_load_more)
 
     def load_more_results_batch(self):
-        """Load the next 300 results when Load More button is clicked"""
+        """Load the next batch of results when the Load Next button is clicked"""
         if not hasattr(self, 'remaining_search_results') or not self.remaining_search_results:
             self.debug_print("⚠️  No more results to load")
             self.load_more_btn.setVisible(False)
@@ -3126,8 +3998,8 @@ class BibleSearchProgram(QMainWindow):
 
         self.debug_print(f"📥 Loading next batch of results...")
 
-        # Load next 300 (or whatever's left)
-        batch_size = 300
+        # Load the next batch (or whatever's left); size is set in Settings
+        batch_size = self.results_batch_size
         next_batch = self.remaining_search_results[:batch_size]
         self.remaining_search_results = self.remaining_search_results[batch_size:]
 
@@ -3148,6 +4020,10 @@ class BibleSearchProgram(QMainWindow):
                 verse.text,
                 highlight_terms=highlight_terms
             )
+
+        # Compare search: add the comparison line under each new verse
+        if self.compare_mode:
+            self.attach_comparisons(next_batch)
 
         # Apply font settings
         self.apply_font_settings()
@@ -3258,6 +4134,24 @@ class BibleSearchProgram(QMainWindow):
 
         # Get search query
         search_query = getattr(self, 'current_search_query', 'Unknown')
+
+        # Compare search has its own message: the count is of King James
+        # verses, not of matches in every translation.
+        if getattr(self, 'compare_mode', False):
+            total_verses = len(getattr(self, 'all_formatted_verses', []))
+            displayed = len(self.verse_lists['search'].verse_items)
+            compare_message = (f'Compare: "{search_query}" | KJV verses: {total_verses} | '
+                               f'Compared with {len(self.compare_translations)} translations')
+            if displayed < total_verses:
+                compare_message += f' | Displayed: {displayed}'
+            compare_message += f' | Time: {search_time:.2f}s'
+            if getattr(self, 'remaining_search_results', None):
+                compare_message += f' | {len(self.remaining_search_results)} more available'
+                self.load_more_btn.setVisible(True)
+            else:
+                self.load_more_btn.setVisible(False)
+            self.set_message(compare_message)
+            return
 
         # Get total_count from metadata (before unique filtering)
         # This is the TRUE total - even if Unique Verse checkbox reduced the results
@@ -3678,26 +4572,55 @@ class BibleSearchProgram(QMainWindow):
             <li>Results appear in this window</li>
         </ol>
 
+        <h3>Compare Search</h3>
+        <p>Click <b>Compare</b> instead of Search to see how the translations differ.</p>
+        <ul>
+            <li>Each verse is shown once, in the King James Version</li>
+            <li>A line under the verse gives the wording other translations use, with the number of translations in brackets, for example <i>without form: formless (5), waste (3)</i></li>
+            <li>Click <b>[+ more]</b> or <b>[details]</b> at the end of that line to open the full list with the translation codes. Click <b>[show less]</b> to close it</li>
+            <li>The search also looks in the other translations, so a verse is found even when only another translation uses your word. Those verses are marked "Found in ..."</li>
+            <li>A translation that words the whole verse differently is shown in full in the opened list</li>
+            <li>Which translations are compared: the ones ticked under <b>Translations</b>. If only the KJV is ticked, a standard set of modern-spelling translations is used</li>
+            <li>Routine differences (thee/you, hath/has, LORD/Jehovah) are hidden. This can be changed in Settings</li>
+            <li>Check boxes, Copy, Export and Acquire work on the King James verse as usual</li>
+        </ul>
+
+        <h3>Ask AI (Ask button)</h3>
+        <p>Click <b>Ask</b> to put questions to Claude, an AI model, about the verses showing in this window. The questions and answers appear on the <b>Ask AI</b> page of Window 1.</p>
+        <ul>
+            <li>It needs an API key from Anthropic. Enter it under Settings (gear button), <b>Ask AI Settings</b>. Each question is charged to that account; the cost is shown under the question box</li>
+            <li>Type a question and press Enter. Then ask follow-up questions; the AI is given the earlier questions and answers each time</li>
+            <li><b>Focus verses:</b> tick the boxes of the verses your questions are about. The other verses on screen are sent as context</li>
+            <li><b>Include whole chapter:</b> also sends the rest of the chapter, so you can search just <i>Ezk 7:15, 16</i> and still have them read in the light of chapter 7. Used when the verses come from 4 chapters or fewer</li>
+            <li>A whole chapter can be searched by typing the book and chapter, for example <b>Ezk 7</b> or <b>Dan 11:*</b></li>
+            <li>After a <b>Compare</b> search the translation differences are sent as well</li>
+            <li><b>Summarize</b> asks for a standard overview. Its wording can be changed in the settings window</li>
+            <li>A new search starts a new conversation. Earlier ones stay on the page until you click <b>Clear Chat</b></li>
+            <li><b>Copy Chat</b> and <b>Save Chat</b> take the questions and answers only, never the program's messages</li>
+            <li>An AI answer can be mistaken. Check it against the verses</li>
+        </ul>
+
         <h3>Working with Results</h3>
         <ul>
             <li><b>Click a verse:</b> Loads context in Window 3 (Reading Window)</li>
             <li><b>Check boxes:</b> Select verses for Copy or Acquire</li>
-            <li><b>Ctrl+A:</b> Select all verses (Copy-only mode)</li>
+            <li><b>Ctrl+A:</b> Select all verses (same as Select All on the selection bar)</li>
             <li><b>Ctrl+D:</b> Deselect all verses</li>
         </ul>
 
         <h3>Selection Modes</h3>
         <ul>
-            <li><b>Manual selection:</b> Check individual boxes → Copy or Acquire available</li>
-            <li><b>Ctrl+A selection:</b> Select all → Only Copy available (protects against accidental mass Acquire)</li>
-            <li><b>Locked mode:</b> When ANY boxes are checked, you must Copy, Acquire, or Deselect (Ctrl+D) before doing other actions</li>
+            <li><b>Selection bar:</b> As soon as you check a box, a bar appears at the bottom of that window showing how many verses are checked</li>
+            <li><b>Bar buttons:</b> Copy, Export, Acquire, Select All and Clear All. Copy, Export and Acquire do the job and then uncheck the boxes</li>
+            <li><b>No lock:</b> You can keep clicking verses and switching windows while boxes are checked. The bar stays until you choose a button or uncheck the boxes</li>
+            <li><b>Each window is separate:</b> A bar's buttons only act on the verses checked in its own window</li>
         </ul>
 
         <h3>Buttons</h3>
         <ul>
             <li><b>Search:</b> Execute search with current settings</li>
             <li><b>Clear:</b> Remove all search results</li>
-            <li><b>Copy:</b> Copy checked verses to clipboard</li>
+            <li><b>Copy:</b> On the selection bar. Copies this window's checked verses to the clipboard</li>
             <li><b>Translations:</b> Choose which Bible versions to search</li>
             <li><b>Filter:</b> Shows word variations found in search results. Click to select which variations to include.</li>
         </ul>
@@ -3818,8 +4741,20 @@ class BibleSearchProgram(QMainWindow):
         <ul>
             <li><b>faith AND works</b> → verses containing both words</li>
             <li><b>prayer AND fasting</b> → both terms present</li>
+            <li><b>new + spirit + Christ</b> → the plus sign means the same as AND and is quicker to type. Spaces around it are optional (<b>new+spirit</b>)</li>
         </ul>
         <p><i>Note: Use CAPITAL letters for AND/OR operators</i></p>
+
+        <h3>Verse References</h3>
+        <p>Type a reference instead of words to go straight to those verses.</p>
+        <ul>
+            <li><b>Ezk 7:15</b> → one verse</li>
+            <li><b>Ezk 7:15 - 20</b> → a run of verses (the spaces around the dash are optional)</li>
+            <li><b>Ezk 7:15, 16</b> → a list of verses</li>
+            <li><b>Ezk 7:15-17, 20</b> → runs and single verses mixed</li>
+            <li><b>Ezk 7:25 - 8:3</b> → a run that carries on into the next chapter</li>
+            <li><b>Ezk 7</b> or <b>Dan 11:*</b> → the whole chapter</li>
+        </ul>
 
         <h4>OR</h4>
         <p>Either term (or both) must appear.</p>
@@ -3920,6 +4855,11 @@ class BibleSearchProgram(QMainWindow):
                 <td><b>AND</b></td>
                 <td>Both terms required</td>
                 <td>faith AND works</td>
+            </tr>
+            <tr>
+                <td><b>+</b></td>
+                <td>Same as AND</td>
+                <td>new + spirit + Christ</td>
             </tr>
             <tr>
                 <td><b>OR</b></td>
@@ -4169,15 +5109,14 @@ class BibleSearchProgram(QMainWindow):
             <li><b>Read context:</b> Scroll to read surrounding verses</li>
             <li><b>Check boxes:</b> Select verses to save or copy</li>
             <li><b>Click verses:</b> Re-activate the window</li>
-            <li><b>Ctrl+A:</b> Select all verses (Copy-only mode)</li>
+            <li><b>Ctrl+A:</b> Select all verses (same as Select All on the selection bar)</li>
             <li><b>Ctrl+D:</b> Deselect all verses</li>
         </ul>
 
         <h3>Selection Modes</h3>
         <ul>
-            <li><b>Manual selection:</b> Check individual boxes → Copy or Acquire available</li>
-            <li><b>Ctrl+A selection:</b> Select all → Only Copy available</li>
-            <li><b>Locked mode:</b> Must Copy, Acquire, or Deselect before other actions</li>
+            <li><b>Selection bar:</b> Check a box and a bar appears at the bottom of this window with Copy, Export, Acquire, Select All and Clear All</li>
+            <li><b>No lock:</b> You can keep reading and navigating while boxes are checked</li>
         </ul>
 
         <h3>Window Features</h3>
@@ -4609,17 +5548,18 @@ class BibleSearchProgram(QMainWindow):
             <li>Check some verses in Window 2</li>
             <li>Click a verse to load Window 3</li>
             <li>Check additional verses in Window 3</li>
-            <li>Click <b>Acquire</b> once</li>
-            <li>All checked verses from both windows are saved</li>
+            <li>Click <b>Acquire</b> on each window's selection bar</li>
+            <li>Each Acquire saves the verses checked in its own window</li>
         </ol>
 
-        <h3>Selection Lock Mode</h3>
-        <p>When verses are checked:</p>
+        <h3>Selection Bar</h3>
+        <p>When verses are checked in a window:</p>
         <ul>
-            <li><b>Locked state:</b> Must Copy, Acquire, or Deselect (Ctrl+D)</li>
-            <li><b>Copy button:</b> Green and available</li>
-            <li><b>Acquire button:</b> Green if manual selection, gray if Ctrl+A</li>
-            <li><b>Blinking message:</b> Reminds you to take action</li>
+            <li><b>A bar appears</b> at the bottom of that window with the number of verses checked</li>
+            <li><b>Acquire:</b> Adds the checked verses to the subject chosen in Window 3 or Window 4</li>
+            <li><b>Copy / Export:</b> Copy to the clipboard, or export to a file or printer</li>
+            <li><b>Select All / Clear All:</b> Check or uncheck every verse in that window</li>
+            <li><b>Nothing is locked:</b> the bar simply stays until you choose a button</li>
         </ul>
 
         <h3>Duplicate Handling</h3>
@@ -4634,7 +5574,7 @@ class BibleSearchProgram(QMainWindow):
         <h3>After Acquiring</h3>
         <ul>
             <li>Checkboxes are automatically cleared</li>
-            <li>Selection lock is released</li>
+            <li>The selection bar disappears</li>
             <li>New verses appear in Window 4</li>
             <li>Can immediately search for more verses</li>
         </ul>
@@ -4777,8 +5717,8 @@ class BibleSearchProgram(QMainWindow):
             <li><b>Window 2:</b> Search results → acquire to subjects</li>
             <li><b>Window 3:</b> Context verses → acquire additional context</li>
             <li><b>Window 5:</b> Add comments to verses in your subjects</li>
-            <li><b>Copy button:</b> Copy subject verses to clipboard for use elsewhere</li>
-            <li><b>Export button:</b> Save subject to text file</li>
+            <li><b>Copy button:</b> On Window 4's selection bar. Copies checked subject verses to the clipboard</li>
+            <li><b>Export button:</b> On Window 4's selection bar. Saves checked subject verses to a file</li>
         </ul>
 
         <h3>Advanced Organization</h3>
@@ -4857,7 +5797,7 @@ class BibleSearchProgram(QMainWindow):
 <p>The Export feature allows you to export Bible verses from multiple sources in various formats.</p>
 
 <h3>How to Access</h3>
-<p>Click the <b>Export</b> button in Window 1 (Message Window) to open the Export Dialog.</p>
+<p>Check one or more verses in Window 2, 3 or 4, then click <b>Export</b> on the selection bar that appears at the bottom of that window. To export every verse, click <b>Select All</b> first, or choose "All verses" in the dialog. To export the messages database, click <b>Export Messages</b> in Window 1 (Message Window).</p>
 
 <h3>Export Sources</h3>
 <ul>
@@ -5367,31 +6307,28 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
                 # so just note the problem rather than interrupting
                 self.debug_print(f"⚠️  Windows clipboard mirror failed: {e}")
 
-    def on_copy_clicked(self):
-        """Copy selected verses to clipboard"""
-        from PyQt6.QtWidgets import QApplication, QMessageBox
+    def copy_checked_verses(self, window_id):
+        """
+        Copy the checked verses of ONE window to the clipboard.
 
-        # Get active window
-        active = getattr(self, 'active_window_id', None)
-        self.debug_print(f"📋 Copy button clicked - Active window: {active}")
+        Called by the Copy button on that window's selection bar. After a
+        successful copy only that window's boxes are unchecked (which
+        hides its bar); boxes checked in the other windows are untouched.
 
-        # Check if a window is active
-        if active is None:
-            self.debug_print(f"❌ No window selected")
-            self.set_message("Please click on a window (2, 3, or 4) first to select it")
+        Args:
+            window_id (str): 'search' (Window 2), 'reading' (Window 3)
+                or 'subject' (Window 4)
+        """
+        from PyQt6.QtWidgets import QMessageBox
+
+        self.debug_print(f"📋 Copy requested from window: {window_id}")
+
+        if window_id not in self.verse_lists:
+            self.debug_print(f"❌ Window '{window_id}' not in verse_lists")
             return
 
-        # Allow copying from search (Window 2), reading (Window 3), and subject (Window 4)
-        if active not in ['search', 'reading', 'subject']:
-            self.debug_print(f"❌ Cannot copy from window: {active}")
-            self.set_message("Copy only works from Windows 2, 3, or 4")
-            return
-
-        if active not in self.verse_lists:
-            self.debug_print(f"❌ Active window not in verse_lists")
-            return
-
-        selected = self.verse_lists[active].get_selected_verses()
+        verse_list = self.verse_lists[window_id]
+        selected = verse_list.get_selected_verses()
         self.debug_print(f"📋 Selected verses: {len(selected)}")
         if not selected:
             self.set_message("No verses selected to copy")
@@ -5400,9 +6337,9 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
         # Build clipboard text
         text_lines = []
         for verse_id in selected:
-            if verse_id in self.verse_lists[active].verse_items:
-                # verse_items now returns (QListWidgetItem, VerseItemWidget) tuple
-                list_item, verse_widget = self.verse_lists[active].verse_items[verse_id]
+            if verse_id in verse_list.verse_items:
+                # verse_items returns (QListWidgetItem, VerseItemWidget) tuple
+                list_item, verse_widget = verse_list.verse_items[verse_id]
                 # Honor the Settings toggle: include or leave off the
                 # 3-letter translation code in the copied reference
                 ref = verse_widget.get_verse_reference(self.include_translation_code)
@@ -5451,24 +6388,72 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
         self.debug_print(f"📋 Copied to clipboard:")
         self.debug_print(f"   First verse: {text_lines[0][:100]}..." if text_lines else "   (empty)")
 
-        # Uncheck all boxes in Windows 2, 3, & 4 after copying (this will auto-unlock via checkbox handler)
-        self.verse_lists['search'].select_none()
-        self.verse_lists['reading'].select_none()
-        if 'subject' in self.verse_lists:
-            self.verse_lists['subject'].select_none()
-        self.debug_print(f"📋 Unchecked all verses in Windows 2, 3, & 4")
+        # Uncheck the boxes in THIS window only. That hides its selection
+        # bar. Verses checked in other windows stay checked.
+        verse_list.select_none()
+        self.debug_print(f"📋 Unchecked all verses in window '{window_id}'")
 
-        # Show success message (unlock happens automatically when boxes uncheck)
+        # Show success message
         self.set_message(f"Copied {verse_count} verse(s) to clipboard ({text_size_kb:.1f} KB)")
         self.debug_print(f"✅ Copy complete: {verse_count} verses, {text_size_kb:.1f} KB")
-    
-    def on_export_clicked(self):
-        """Open the comprehensive export dialog"""
+
+    def export_checked_verses(self, window_id):
+        """
+        Open the Export dialog for ONE window's checked verses.
+
+        Called by the Export button on that window's selection bar. The
+        dialog opens already set to that window and to "Selected verses
+        only". When the export succeeds the dialog unchecks that window's
+        boxes itself (see ExportDialog.uncheck_exported_verses).
+
+        Args:
+            window_id (str): 'search', 'reading' or 'subject'
+        """
         from export_dialog import ExportDialog
 
-        dialog = ExportDialog(self)
+        dialog = ExportDialog(self, source=window_id)
         dialog.exec()
 
+    def on_export_messages_clicked(self):
+        """
+        Open the Export dialog set to the Messages database.
+
+        This is the "Export Messages" button in the Window 1 title bar.
+        Messages have no check boxes, so this export has no selection bar.
+        """
+        from export_dialog import ExportDialog
+
+        dialog = ExportDialog(self, source='messages')
+        dialog.exec()
+
+    def acquire_from_window(self, window_id):
+        """
+        Acquire ONE window's checked verses into the chosen subject.
+
+        Called by the Acquire button on the selection bar of Window 2 or
+        Window 3. The subject is the one chosen in Window 3's subject
+        dropdown or, if that is empty, the subject showing in Window 4.
+
+        Args:
+            window_id (str): 'search' (Window 2) or 'reading' (Window 3)
+        """
+        from PyQt6.QtWidgets import QMessageBox
+
+        # Acquiring a very large batch is easy to do by accident with
+        # Select All, so ask first (the same idea as the large copy warning).
+        count = self.verse_lists[window_id].get_selected_count()
+        if count > 50:
+            reply = QMessageBox.question(
+                self,
+                "Large Acquire Warning",
+                f"You are about to acquire {count} verses into a subject.\n\nContinue?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No
+            )
+            if reply == QMessageBox.StandardButton.No:
+                return
+
+        self.acquire_checked_verses([window_id])
 
     def on_find(self):
         """Find/filter verses in current subject"""
@@ -5586,6 +6571,22 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
             self.include_translation_code = config.get('include_translation_code', True)
             self.debug_print(f"✓ Restored include_translation_code: {self.include_translation_code}")
 
+            # Restore the Compare search "hide routine differences" setting
+            self.compare_hide_routine = config.get('compare_hide_routine', True)
+
+            # Restore how many search results are loaded at a time
+            try:
+                self.results_batch_size = max(100, int(config.get('results_batch_size', 300)))
+            except (TypeError, ValueError):
+                self.results_batch_size = 300
+            self.load_more_btn.setText(f"Load Next {self.results_batch_size}")
+
+            # Restore the AI evaluation model and instruction. (The API
+            # key is NOT in this file; see ApiKeyStore in verse_evaluator.py.)
+            self.eval_model_label = config.get('eval_model_label')
+            self.eval_instruction = config.get('eval_instruction')
+            self.ask_chapter_cb.setChecked(config.get('ask_include_chapter', True))
+
             # Restore font settings
             if 'font_settings' in config:
                 font_settings = config['font_settings']
@@ -5657,6 +6658,13 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
             # Whether copied/exported verse references include the
             # 3-letter translation code (Settings dialog toggle)
             'include_translation_code': self.include_translation_code,
+            # Compare search: fold thee/you, hath/has, LORD/Jehovah etc.
+            'compare_hide_routine': self.compare_hide_routine,
+            'results_batch_size': self.results_batch_size,
+            # AI evaluation choices (never the API key itself)
+            'eval_model_label': self.eval_model_label,
+            'eval_instruction': self.eval_instruction,
+            'ask_include_chapter': self.ask_chapter_cb.isChecked(),
             'search_history': self.search_history
         }
 
@@ -5671,6 +6679,12 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
 
     def closeEvent(self, event):
         """Handle application close event - save configuration and cleanup"""
+        # A question still waiting for its answer must be stopped before
+        # the window goes away.
+        if self.ask_worker is not None and self.ask_worker.isRunning():
+            self.ask_worker.terminate()
+            self.ask_worker.wait(2000)
+
         # Clear subject dropdown selections
         if hasattr(self, 'reading_subject_combo'):
             self.reading_subject_combo.setCurrentIndex(0)  # Reset to empty
@@ -6102,219 +7116,6 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
             traceback.print_exc()
             self.set_message(f"Error loading reference: {reference}")
 
-    def lock_selection_mode(self, is_ctrl_a=False):
-        """
-        Lock the UI when selections are made - user must choose Copy or Acquire.
-
-        Args:
-            is_ctrl_a (bool): True if selection was made via Ctrl+A
-        """
-        from PyQt6.QtCore import QTimer
-
-        self.selection_locked = True
-        self.is_ctrl_a_selection = is_ctrl_a
-
-        # Green button style (matches original button size from create_title_button)
-        green_style = """
-            QPushButton {
-                background-color: #4CAF50;
-                color: white;
-                border: 1px solid #45a049;
-                border-radius: 3px;
-                padding: 2px 8px;
-                font-size: 10px;
-                font-weight: bold;
-            }
-            QPushButton:hover {
-                background-color: #45a049;
-                border: 1px solid #3d8b40;
-            }
-        """
-
-        # Gray disabled style
-        gray_style = """
-            QPushButton {
-                background-color: #cccccc;
-                color: #666666;
-                border: 1px solid #999;
-                border-radius: 3px;
-                padding: 2px 8px;
-                font-size: 10px;
-            }
-        """
-
-        # Highlight Copy button (always green when locked)
-        self.copy_btn.setStyleSheet(green_style)
-
-        if is_ctrl_a:
-            # Ctrl+A mode: Only Copy available
-            if hasattr(self, 'acquire_button') and self.acquire_button:
-                self.acquire_button.setEnabled(False)
-                self.acquire_button.setStyleSheet(gray_style)
-            message = "⚠️ ACTION REQUIRED: Click COPY, press Ctrl+D, or uncheck all boxes"
-        else:
-            # Manual selection mode: Both Copy and Acquire available
-            if hasattr(self, 'acquire_button') and self.acquire_button:
-                self.acquire_button.setEnabled(True)
-                self.acquire_button.setStyleSheet(green_style)
-            message = "⚠️ ACTION REQUIRED: Click COPY or ACQUIRE, press Ctrl+D, or uncheck all boxes"
-
-        # Start blinking message
-        self.blink_state = True
-        self.set_message(message)
-        self.message_label.setStyleSheet("""
-            QTextEdit {
-                background-color: #fffacd;
-                padding: 5px;
-                border: 2px solid #ff6b6b;
-                font-weight: bold;
-                color: #d32f2f;
-            }
-        """)
-
-        # Start blink timer
-        if self.blink_timer:
-            self.blink_timer.stop()
-        self.blink_timer = QTimer()
-        self.blink_timer.timeout.connect(self.blink_message)
-        self.blink_timer.start(500)  # Blink every 500ms
-
-        # Start/restart auto-stop timer (12 seconds of inactivity)
-        # This prevents infinite CPU drain if user moves to other windows
-        if self.blink_auto_stop_timer:
-            self.blink_auto_stop_timer.stop()
-        self.blink_auto_stop_timer = QTimer()
-        self.blink_auto_stop_timer.timeout.connect(self.auto_stop_blinking)
-        self.blink_auto_stop_timer.setSingleShot(True)  # Fire only once
-        self.blink_auto_stop_timer.start(12000)  # 12 seconds
-
-        self.debug_print(f"🔒 Selection LOCKED - {'Ctrl+A' if is_ctrl_a else 'Manual'} mode - auto-stop in 12s")
-
-    def blink_message(self):
-        """Toggle message visibility for blinking effect"""
-        if not self.selection_locked:
-            if self.blink_timer:
-                self.blink_timer.stop()
-            return
-
-        self.blink_state = not self.blink_state
-
-        if self.blink_state:
-            self.message_label.setStyleSheet("""
-                QTextEdit {
-                    background-color: #fffacd;
-                    padding: 5px;
-                    border: 2px solid #ff6b6b;
-                    font-weight: bold;
-                    color: #d32f2f;
-                }
-            """)
-        else:
-            self.message_label.setStyleSheet("""
-                QTextEdit {
-                    background-color: #ffebee;
-                    padding: 5px;
-                    border: 2px solid #ff6b6b;
-                    font-weight: bold;
-                    color: #d32f2f;
-                }
-            """)
-
-    def auto_stop_blinking(self):
-        """
-        Auto-stop blinking after 12 seconds of inactivity.
-        Stops CPU drain but keeps selections and shows static reminder.
-        """
-        if not self.selection_locked:
-            return
-
-        self.debug_print("⏰ Auto-stopping blink after 12 seconds of inactivity")
-
-        # Stop the blink timer
-        if self.blink_timer:
-            self.blink_timer.stop()
-            self.blink_timer = None
-
-        # Show static (non-blinking) reminder message
-        if self.is_ctrl_a_selection:
-            message = "Verses still selected in Window 2/3 - Copy, press Ctrl+D, or uncheck boxes"
-        else:
-            message = "Verses still selected in Window 2/3 - Copy, Acquire, press Ctrl+D, or uncheck boxes"
-
-        self.set_message(message)
-        # Set static yellow background (no more blinking)
-        self.message_label.setStyleSheet("""
-            background-color: #fff9c4;
-            padding: 10px;
-            border: 2px solid #ffa726;
-            font-weight: bold;
-            color: #e65100;
-        """)
-
-        # Keep selection_locked = True so buttons stay highlighted
-        # User still needs to take action, just not with annoying blink
-
-    def unlock_selection_mode(self):
-        """
-        Unlock the UI after user has made their choice.
-        """
-        if not self.selection_locked:
-            return
-
-        self.selection_locked = False
-        self.is_ctrl_a_selection = False
-
-        # Stop blinking
-        if self.blink_timer:
-            self.blink_timer.stop()
-            self.blink_timer = None
-
-        # Stop auto-stop timer
-        if self.blink_auto_stop_timer:
-            self.blink_auto_stop_timer.stop()
-            self.blink_auto_stop_timer = None
-
-        # Restore normal button styles
-        # Copy button uses title button style (from create_title_button)
-        title_button_style = """
-            QPushButton {
-                background-color: white;
-                border: 1px solid #999;
-                border-radius: 3px;
-                padding: 2px 8px;
-                font-size: 10px;
-            }
-            QPushButton:hover {
-                background-color: #e0e0e0;
-                border: 1px solid #666;
-            }
-            QPushButton:disabled {
-                background-color: #f0f0f0;
-                color: #999;
-                border: 1px solid #ccc;
-            }
-        """
-        self.copy_btn.setStyleSheet(title_button_style)
-        self.send_btn.setStyleSheet(self.get_button_style())  # Window 3 Acquire button
-
-        if hasattr(self, 'acquire_button') and self.acquire_button:
-            self.acquire_button.setEnabled(True)
-            self.update_acquire_button_state()
-
-        # Update Window 3 Acquire button styling
-        self.update_window3_acquire_style()
-
-        # Restore normal message label style
-        self.message_label.setStyleSheet("""
-            QTextEdit {
-                background-color: white;
-                padding: 5px;
-                border: none;
-            }
-        """)
-
-        self.debug_print("🔓 Selection UNLOCKED")
-
     def load_subjects_for_reading(self):
         """Load subjects from database into Window 3's subject dropdown."""
         if not self.subject_manager or not self.subject_manager.verse_manager:
@@ -6494,27 +7295,48 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
             self.set_message(f"⚠️  Error creating subject: {e}")
 
     def on_send_to_subject(self):
-        """Acquire checked verses from Window 3 (reading) to selected subject."""
+        """
+        Acquire checked verses from BOTH Windows 2 and 3 (old behaviour).
+
+        Kept for the original Acquire buttons, which are now hidden. The
+        selection bar buttons call acquire_from_window() instead.
+        """
+        self.acquire_checked_verses(['search', 'reading'])
+
+    def acquire_checked_verses(self, window_ids):
+        """
+        Add the checked verses of the given windows to the chosen subject,
+        then uncheck those windows' boxes.
+
+        Args:
+            window_ids (list): Windows to take checked verses from, e.g.
+                ['search'] or ['search', 'reading']
+        """
+        # Subject name: Window 3's dropdown first, then Window 4's subject
         subject_name = self.reading_subject_combo.currentText().strip()
+        if (not subject_name and self.subject_manager
+                and self.subject_manager.verse_manager
+                and self.subject_manager.verse_manager.current_subject):
+            subject_name = self.subject_manager.verse_manager.current_subject
 
         if not subject_name:
-            self.set_message("⚠️ Please select or create a subject")
+            self.set_message("⚠️ Choose or create a subject first (subject box in Window 3 or 4), then click Acquire")
             return
 
         if not self.subject_manager:
             self.set_message("⚠️ Subject features not initialized")
             return
 
-        # Get checked verses from BOTH Windows 2 & 3
-        search_verses = self.verse_lists['search'].get_selected_verses()
-        reading_verses = self.verse_lists['reading'].get_selected_verses()
-        checked_verses = search_verses + reading_verses
+        # Collect the checked verses from just the requested windows
+        checked_verses = []
+        for wid in window_ids:
+            checked_verses += self.verse_lists[wid].get_selected_verses()
 
         if not checked_verses:
-            self.set_message("⚠️ No verses selected in Windows 2 or 3")
+            self.set_message("⚠️ No verses selected")
             return
 
-        self.debug_print(f"📊 Window 3 Acquire: Found {len(search_verses)} verses in Window 2, {len(reading_verses)} verses in Window 3")
+        self.debug_print(f"📊 Acquire: Found {len(checked_verses)} checked verses in {window_ids}")
 
         try:
             # Check if subject exists, create if not
@@ -6547,12 +7369,12 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
             # Add verses to subject
             added_count = 0
             for verse_id in checked_verses:
-                # Check both search and reading windows for this verse
+                # Find this verse's widget in one of the requested windows
                 verse_widget = None
-                if verse_id in self.verse_lists['search'].verse_items:
-                    item, verse_widget = self.verse_lists['search'].verse_items[verse_id]
-                elif verse_id in self.verse_lists['reading'].verse_items:
-                    item, verse_widget = self.verse_lists['reading'].verse_items[verse_id]
+                for wid in window_ids:
+                    if verse_id in self.verse_lists[wid].verse_items:
+                        item, verse_widget = self.verse_lists[wid].verse_items[verse_id]
+                        break
 
                 if verse_widget:
                     # Insert verse into subject_verses table
@@ -6575,9 +7397,9 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
 
             self.subject_manager.db_conn.commit()
 
-            # Uncheck all verses in both Windows 2 & 3 after acquiring
-            self.verse_lists['search'].select_none()
-            self.verse_lists['reading'].select_none()
+            # Uncheck only the windows we acquired from (hides their bars)
+            for wid in window_ids:
+                self.verse_lists[wid].select_none()
 
             # Update message
             if added_count > 0:

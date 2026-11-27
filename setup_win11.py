@@ -235,6 +235,8 @@ def download_application_files():
         'subject_verse_manager.py',
         'subject_comment_manager.py',
         'export_dialog.py',
+        'translation_compare.py',   # Compare search (translation differences)
+        'verse_evaluator.py',       # Eval button (AI evaluation of results)
         'VERSION.txt',
         'run_bible_search.sh',
         'README.md',

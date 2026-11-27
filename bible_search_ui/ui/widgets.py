@@ -3,7 +3,9 @@ Custom PyQt6 widgets for Bible Search application.
 
 This module contains reusable UI components for displaying and managing Bible verses:
 - VerseItemWidget: Individual verse display with checkbox selection
-- VerseListWidget: Scrollable container for multiple verses
+- VerseListWidget: Scrollable container for multiple verses, with a
+  selection bar (Copy / Export / Acquire / Select All / Clear All) that
+  appears whenever any box in that window is checked
 - SectionWidget: Titled frame container for organizing UI sections
 
 Author: Andrew Hopkins
@@ -13,7 +15,7 @@ import re  # Used by VerseItemWidget.get_clean_text() to remove highlight marker
 
 from PyQt6.QtWidgets import (QWidget, QLabel, QCheckBox, QVBoxLayout,
                              QHBoxLayout, QScrollArea, QFrame, QSizePolicy,
-                             QListWidget, QListWidgetItem)
+                             QListWidget, QListWidgetItem, QPushButton)
 from PyQt6.QtCore import Qt, pyqtSignal, QSize
 from PyQt6.QtGui import QFont, QFontMetrics
 
@@ -53,7 +55,10 @@ class VerseItemWidget(QWidget):
     
     selection_changed = pyqtSignal(str, bool)  # verse_id, is_selected
     verse_clicked = pyqtSignal(str)  # verse_id for navigation
-    
+    # Emitted when the widget's height changes because its comparison
+    # lines were added, opened or closed, so the list can resize the row.
+    size_changed = pyqtSignal(str)  # verse_id
+
     def __init__(self, verse_id, translation, book_abbrev, chapter, verse_number,
                  text, window_id=None, highlight_terms=None, parent=None):
         """
@@ -80,6 +85,14 @@ class VerseItemWidget(QWidget):
         self.window_id = window_id  # Store which window this verse belongs to
         self.highlight_terms = highlight_terms or []  # Terms to highlight
         self.is_highlighted = False  # Track if this verse is highlighted for navigation
+
+        # Translation comparison shown under the verse (Compare search).
+        # compare_label is only created when set_comparison() is called.
+        self.compare_label = None
+        self.compare_summary_html = ""   # the one-line summary
+        self.compare_detail_html = ""    # the full list of differences
+        self.compare_hidden_count = 0    # phrases the summary leaves out
+        self.compare_expanded = False    # True while the full list is open
 
         self.setup_ui()
         self.setup_styling()
@@ -153,7 +166,14 @@ class VerseItemWidget(QWidget):
 
         self.text_label.setWordWrap(True)
         self.text_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        layout.addWidget(self.text_label, stretch=1)
+
+        # The verse text sits in a column of its own, so the translation
+        # comparison (see set_comparison) can be added underneath it.
+        self.text_column = QVBoxLayout()
+        self.text_column.setContentsMargins(0, 0, 0, 0)
+        self.text_column.setSpacing(0)
+        self.text_column.addWidget(self.text_label)
+        layout.addLayout(self.text_column, stretch=1)
 
         # Keep reference_label as attribute for compatibility (points to same label)
         self.reference_label = self.text_label
@@ -285,9 +305,18 @@ class VerseItemWidget(QWidget):
                 break
             parent = parent.parent() if hasattr(parent, 'parent') else None
 
-        # Calculate text width based on actual width
-        # Account for checkbox (16px), spacing (5px), margins (3+3px), and scrollbar (20px)
-        text_width = actual_width - 16 - 5 - 3 - 3 - 20
+        # Calculate the width the verse text really has to wrap in:
+        # the viewport width less the checkbox (16px), the spacing (5px)
+        # and the left and right margins (3+3px), plus 3px that the grey
+        # "clicked verse" border takes when a row is highlighted.
+        #
+        # The viewport width already leaves out the scroll bar. An extra
+        # 20px used to be taken off here for the scroll bar a second
+        # time, which made the text seem narrower than it is. A verse
+        # whose last line only just fitted was then given room for one
+        # line more than it needed, and that showed as a blank line
+        # under the verse.
+        text_width = actual_width - 16 - 5 - 3 - 3 - 3
         text_width = max(text_width, 400)  # Ensure reasonable minimum
 
         # Get actual wrapped text height from QLabel's heightForWidth
@@ -298,6 +327,14 @@ class VerseItemWidget(QWidget):
 
         # Reasonable bounds: minimum 18px, maximum 150px
         total_height = max(18, min(total_height, 150))
+
+        # Add the height of the comparison lines when they are showing.
+        # They have no upper limit, because an opened comparison can run
+        # to many lines.
+        if self.compare_label is not None:
+            compare_height = self.compare_label.heightForWidth(text_width)
+            if compare_height > 0:
+                total_height += compare_height + 3   # 3px gap below
 
         return QSize(actual_width, total_height)
 
@@ -357,6 +394,101 @@ class VerseItemWidget(QWidget):
             print(f"  🎨 Applying WHITE to {self.verse_id}")
             self.setup_styling()
 
+    # ------------------------------------------------------------------
+    # Translation comparison (Compare search)
+    # ------------------------------------------------------------------
+
+    def set_comparison(self, summary_html, detail_html, hidden_count=0):
+        """
+        Show how other translations word this verse, under the verse text.
+
+        The summary line is always visible. A small link at its end opens
+        the full list in place and closes it again; no extra window is used.
+
+        Args:
+            summary_html (str): One line with the most widely shared
+                differences (from ComparisonFormatter.summary_html).
+            detail_html (str): The full list of differences with the
+                translation codes (ComparisonFormatter.detail_html).
+                Empty when there is nothing more to show.
+            hidden_count (int): How many differing phrases the summary
+                line leaves out; shown in the link as "+ 4 more".
+        """
+        self.compare_summary_html = summary_html
+        self.compare_detail_html = detail_html
+        self.compare_hidden_count = hidden_count
+        self.compare_expanded = False
+
+        if self.compare_label is None:
+            self.compare_label = QLabel()
+            self.compare_label.setTextFormat(Qt.TextFormat.RichText)
+            self.compare_label.setWordWrap(True)
+            self.compare_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+            # Let the "more" link be clicked. Clicks elsewhere on these
+            # lines do nothing (they do not navigate like the verse text).
+            self.compare_label.setTextInteractionFlags(
+                Qt.TextInteractionFlag.LinksAccessibleByMouse)
+            self.compare_label.linkActivated.connect(self.on_compare_link_clicked)
+            # Indented and on a faint tint so it reads as a note on the verse
+            self.compare_label.setStyleSheet("""
+                QLabel {
+                    color: #333;
+                    background-color: #f7f9fc;
+                    border-left: 2px solid #c5d5ea;
+                    padding: 1px 4px 2px 6px;
+                    margin: 0px 0px 0px 18px;
+                }
+            """)
+            self.text_column.addWidget(self.compare_label)
+
+        self.update_comparison_font()
+        self.refresh_comparison_text()
+
+    def update_comparison_font(self):
+        """
+        Give the comparison lines the verse font, one point smaller.
+
+        Called when the comparison is first shown and again whenever the
+        verse font size is changed in Settings.
+        """
+        if self.compare_label is None:
+            return
+        font = QFont(self.text_label.font())
+        font.setPointSizeF(max(7.0, font.pointSizeF() - 1.0))
+        self.compare_label.setFont(font)
+
+    def refresh_comparison_text(self):
+        """
+        Put the summary, or the summary plus the full list, into the
+        comparison label, with the link that switches between the two.
+        """
+        if self.compare_label is None:
+            return
+
+        link_style = "color: #0066cc; text-decoration: none;"
+        if not self.compare_detail_html:
+            # Nothing more to open (for example "all read the same")
+            text = self.compare_summary_html
+        elif self.compare_expanded:
+            text = (f'{self.compare_detail_html}<br>'
+                    f'<a href="toggle" style="{link_style}">[show less]</a>')
+        else:
+            if self.compare_hidden_count > 0:
+                link_text = f"[+ {self.compare_hidden_count} more]"
+            else:
+                link_text = "[details]"
+            text = (f'{self.compare_summary_html} &nbsp; '
+                    f'<a href="toggle" style="{link_style}">{link_text}</a>')
+
+        self.compare_label.setText(text)
+        # The row is now taller or shorter: let the list know
+        self.size_changed.emit(self.verse_id)
+
+    def on_compare_link_clicked(self, link):
+        """Open or close the full list of differences for this verse."""
+        self.compare_expanded = not self.compare_expanded
+        self.refresh_comparison_text()
+
     def on_checkbox_changed(self, state):
         """
         Handle checkbox state change and emit selection_changed signal.
@@ -399,11 +531,10 @@ class VerseItemWidget(QWidget):
                 main_window_ref = current.main_window
                 window_id = current.window_id
 
-                # Block verse navigation if selection is locked
-                if main_window_ref and main_window_ref.selection_locked:
-                    print(f"🔒 Navigation blocked - selection is locked")
-                    return  # Don't navigate, don't emit signal
-
+                # (The old "selection lock" that blocked navigation while
+                # boxes were checked is gone. The selection bar at the
+                # bottom of the window is the reminder now, so clicking a
+                # verse always navigates.)
                 print(f"🖱️  Verse clicked in '{window_id}' → Activating window (depth: {depth})")
                 main_window_ref.set_active_window(window_id)
                 current.setFocus()  # Also set focus for Ctrl+A
@@ -548,12 +679,20 @@ class VerseListWidget(QWidget):
     - Active/inactive visual states
     - Scroll-to-verse functionality
     - Optimized scrolling performance with QListWidget
+    - A selection bar that appears at the bottom of the window whenever
+      one or more boxes are checked, holding every action that applies
+      to checked verses (Copy, Export, Acquire, Select All, Clear All)
 
     Signals:
         selection_changed(): Emitted when any verse selection changes
         verse_navigation_requested(str): Emitted when navigation to a verse is requested
             Args:
                 verse_id (str): Verse to navigate to
+        copy_requested(str): Copy button on the selection bar was clicked
+        export_requested(str): Export button on the selection bar was clicked
+        acquire_requested(str): Acquire button on the selection bar was clicked
+            Args (all three):
+                window_id (str): Which window the bar belongs to
 
     Example:
         >>> verse_list = VerseListWidget("search")
@@ -563,6 +702,12 @@ class VerseListWidget(QWidget):
 
     selection_changed = pyqtSignal()  # Emitted when selection changes
     verse_navigation_requested = pyqtSignal(str)  # verse_id for navigation
+
+    # Selection bar buttons. Each signal carries this window's window_id so
+    # the main window knows which window's checked verses to act on.
+    copy_requested = pyqtSignal(str)
+    export_requested = pyqtSignal(str)
+    acquire_requested = pyqtSignal(str)
 
     def __init__(self, window_id, parent=None):
         """
@@ -577,6 +722,11 @@ class VerseListWidget(QWidget):
         self.verse_items = {}  # verse_id -> (QListWidgetItem, VerseItemWidget)
         self.selected_verses = set()  # Set of selected verse_ids
         self.currently_highlighted_verse = None  # Track clicked verse for gray highlighting
+
+        # True while select_all() / select_none() is ticking many boxes at
+        # once. It lets us update the screen ONE time at the end instead
+        # of once per verse.
+        self._bulk_change = False
 
         self.setup_ui()
 
@@ -643,6 +793,13 @@ class VerseListWidget(QWidget):
         frame_layout.addWidget(self.list_widget)
         main_layout.addWidget(list_frame)
 
+        # Selection bar: sits UNDER the list and is hidden until a box is
+        # checked. It is placed at the bottom on purpose: showing it there
+        # shrinks the list from the bottom edge, so the verses (and the
+        # check box under the mouse) do not jump when the bar appears.
+        self.selection_bar = self.create_selection_bar()
+        main_layout.addWidget(self.selection_bar)
+
         # Styling (no border needed since frame provides it)
         self.setStyleSheet("""
             VerseListWidget {
@@ -661,6 +818,135 @@ class VerseListWidget(QWidget):
                 margin: 0px;
             }
         """)
+
+    def create_selection_bar(self):
+        """
+        Build the selection bar shown while any box in this window is checked.
+
+        Layout (left to right):
+            "3 verses checked. When finished, choose:"
+            [Copy] [Export] [Acquire] [Select All] [Clear All]
+
+        Everything that can be done with checked verses lives here, so the
+        user never has to look elsewhere. Copy, Export and Acquire only
+        emit a signal; the main window does the real work and then
+        unchecks this window's boxes, which hides the bar again.
+
+        The Acquire button is left out of the Subject window (Window 4),
+        because those verses already belong to a subject.
+
+        Returns:
+            QFrame: The finished bar (hidden until a box is checked)
+        """
+        bar = QFrame()
+        bar.setObjectName("selectionBar")
+        # Soft yellow background so the bar is noticed without blinking
+        bar.setStyleSheet("""
+            QFrame#selectionBar {
+                background-color: #fff8d6;
+                border: 1px solid #e0c060;
+                border-radius: 2px;
+            }
+            QLabel {
+                font-size: 10px;
+                color: #333;
+                background-color: transparent;
+            }
+            QPushButton {
+                background-color: white;
+                border: 1px solid #999;
+                border-radius: 3px;
+                padding: 2px 8px;
+                font-size: 10px;
+            }
+            QPushButton:hover {
+                background-color: #e0e0e0;
+                border: 1px solid #666;
+            }
+        """)
+
+        bar_layout = QHBoxLayout(bar)
+        bar_layout.setContentsMargins(6, 2, 6, 2)
+        bar_layout.setSpacing(5)
+
+        # Count and instruction text, e.g. "3 verses checked. When finished, choose:"
+        self.selection_bar_label = QLabel("")
+        bar_layout.addWidget(self.selection_bar_label)
+
+        # The three "finish" buttons are green: clicking one of them does
+        # the job and unchecks the boxes.
+        action_style = """
+            QPushButton {
+                background-color: #4CAF50;
+                color: white;
+                border: 1px solid #45a049;
+                border-radius: 3px;
+                padding: 2px 8px;
+                font-size: 10px;
+                font-weight: bold;
+            }
+            QPushButton:hover {
+                background-color: #45a049;
+                border: 1px solid #3d8b40;
+            }
+        """
+
+        self.bar_copy_btn = QPushButton("Copy")
+        self.bar_copy_btn.setToolTip("Copy the checked verses to the clipboard, then uncheck them")
+        self.bar_copy_btn.setStyleSheet(action_style)
+        self.bar_copy_btn.clicked.connect(lambda: self.copy_requested.emit(self.window_id))
+        bar_layout.addWidget(self.bar_copy_btn)
+
+        self.bar_export_btn = QPushButton("Export")
+        self.bar_export_btn.setToolTip("Export the checked verses to a file or printer, then uncheck them")
+        self.bar_export_btn.setStyleSheet(action_style)
+        self.bar_export_btn.clicked.connect(lambda: self.export_requested.emit(self.window_id))
+        bar_layout.addWidget(self.bar_export_btn)
+
+        # Acquire is only for Windows 2 and 3 (see docstring)
+        self.bar_acquire_btn = None
+        if self.window_id != 'subject':
+            self.bar_acquire_btn = QPushButton("Acquire")
+            self.bar_acquire_btn.setToolTip(
+                "Add the checked verses to the subject chosen in Window 3 or 4, then uncheck them")
+            self.bar_acquire_btn.setStyleSheet(action_style)
+            self.bar_acquire_btn.clicked.connect(lambda: self.acquire_requested.emit(self.window_id))
+            bar_layout.addWidget(self.bar_acquire_btn)
+
+        # Push the two selection helpers to the right-hand side
+        bar_layout.addStretch()
+
+        self.bar_select_all_btn = QPushButton("Select All")
+        self.bar_select_all_btn.setToolTip("Check every verse in this window (Ctrl+A)")
+        self.bar_select_all_btn.clicked.connect(self.select_all)
+        bar_layout.addWidget(self.bar_select_all_btn)
+
+        self.bar_clear_all_btn = QPushButton("Clear All")
+        self.bar_clear_all_btn.setToolTip("Uncheck every verse in this window (Ctrl+D)")
+        self.bar_clear_all_btn.clicked.connect(self.select_none)
+        bar_layout.addWidget(self.bar_clear_all_btn)
+
+        # Buttons must not take keyboard focus, or Ctrl+A / Ctrl+D would
+        # stop working in the verse list after a button is clicked.
+        for button in bar.findChildren(QPushButton):
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        bar.setVisible(False)  # Nothing is checked yet
+        return bar
+
+    def update_selection_bar(self):
+        """
+        Show or hide the selection bar and refresh its verse count.
+
+        Called every time the set of checked verses changes. The bar is
+        visible exactly when at least one box in this window is checked.
+        """
+        count = len(self.selected_verses)
+        if count > 0:
+            noun = "verse" if count == 1 else "verses"
+            self.selection_bar_label.setText(
+                f"{count} {noun} checked. When finished, choose:")
+        self.selection_bar.setVisible(count > 0)
 
     def add_verse(self, verse_id, translation, book_abbrev, chapter, verse_number, text, highlight_terms=None):
         """
@@ -693,6 +979,7 @@ class VerseListWidget(QWidget):
         )
         verse_widget.selection_changed.connect(self.on_verse_selection_changed)
         verse_widget.verse_clicked.connect(self.on_verse_clicked)
+        verse_widget.size_changed.connect(self.on_verse_size_changed)
 
         # Set the widget for this item
         item.setSizeHint(verse_widget.sizeHint())
@@ -719,6 +1006,7 @@ class VerseListWidget(QWidget):
 
         Side Effects:
             - Updates selected_verses set
+            - Shows/hides the selection bar and updates its count
             - Emits selection_changed signal
             - Makes this window active in main window
         """
@@ -727,6 +1015,15 @@ class VerseListWidget(QWidget):
         else:
             self.selected_verses.discard(verse_id)
 
+        # During Select All / Clear All every box reports in one by one.
+        # We only record the change here; select_all() / select_none()
+        # refresh the screen once when they have finished.
+        if self._bulk_change:
+            return
+
+        # Show, hide or re-count the selection bar for this window
+        self.update_selection_bar()
+
         self.selection_changed.emit()
 
         # Make this window active when a checkbox is clicked
@@ -734,17 +1031,6 @@ class VerseListWidget(QWidget):
             self.main_window.set_active_window(self.window_id)
             # Directly call button update to ensure it triggers
             self.main_window.update_acquire_button_state()
-
-            # Lock/unlock selection mode based on whether ANY boxes are checked
-            # BUT: Don't lock for Window 4 (subject) - those verses are already in the database
-            # and can only be deleted/cut, not acquired
-            if self.window_id != 'subject':
-                if len(self.selected_verses) > 0:
-                    # Lock mode (manual selection, not Ctrl+A)
-                    self.main_window.lock_selection_mode(is_ctrl_a=False)
-                else:
-                    # All unchecked - unlock
-                    self.main_window.unlock_selection_mode()
 
     def on_verse_clicked(self, verse_id):
         """
@@ -822,6 +1108,8 @@ class VerseListWidget(QWidget):
         self.verse_items.clear()
         self.selected_verses.clear()
         self.currently_highlighted_verse = None
+        # The checked verses went away with the list, so hide the bar
+        self.update_selection_bar()
         self.selection_changed.emit()
 
     def get_selected_verses(self):
@@ -863,9 +1151,9 @@ class VerseListWidget(QWidget):
         Side Effects:
             - Checks all verse checkboxes
             - Updates selection state for all verses
+            - Refreshes the selection bar once at the end
         """
-        for item, verse_widget in self.verse_items.values():
-            verse_widget.set_selected(True)
+        self._set_all_selected(True)
 
     def select_none(self):
         """
@@ -874,9 +1162,60 @@ class VerseListWidget(QWidget):
         Side Effects:
             - Unchecks all verse checkboxes
             - Clears selection state for all verses
+            - Hides the selection bar
         """
-        for item, verse_widget in self.verse_items.values():
-            verse_widget.set_selected(False)
+        self._set_all_selected(False)
+
+    def _set_all_selected(self, selected):
+        """
+        Check or uncheck every box in this window in one go.
+
+        Each box still tells on_verse_selection_changed() about its new
+        state, but with _bulk_change set that method only records it. The
+        selection bar and the selection_changed signal are then handled a
+        single time here, which keeps Select All fast on long lists.
+
+        Args:
+            selected (bool): True to check every box, False to uncheck
+        """
+        self._bulk_change = True
+        try:
+            for item, verse_widget in self.verse_items.values():
+                verse_widget.set_selected(selected)
+        finally:
+            # Always switch bulk mode off again, even if something failed
+            self._bulk_change = False
+
+        # One screen update for the whole batch
+        self.update_selection_bar()
+        self.selection_changed.emit()
+        if hasattr(self, 'main_window') and self.main_window:
+            self.main_window.update_acquire_button_state()
+
+    def on_verse_size_changed(self, verse_id):
+        """
+        Resize one row after its comparison lines were added, opened or
+        closed, so the list makes room for them (or takes it back).
+
+        Args:
+            verse_id (str): The verse whose height changed
+        """
+        if verse_id in self.verse_items:
+            item, verse_widget = self.verse_items[verse_id]
+            item.setSizeHint(verse_widget.sizeHint())
+
+    def set_verse_comparison(self, verse_id, summary_html, detail_html, hidden_count=0):
+        """
+        Show the translation comparison under one verse of this list.
+
+        Args:
+            verse_id (str): The verse to attach the comparison to
+            summary_html, detail_html, hidden_count: passed straight to
+                VerseItemWidget.set_comparison()
+        """
+        if verse_id in self.verse_items:
+            item, verse_widget = self.verse_items[verse_id]
+            verse_widget.set_comparison(summary_html, detail_html, hidden_count)
 
     def update_item_sizes(self):
         """
@@ -906,16 +1245,13 @@ class VerseListWidget(QWidget):
 
         # Handle mouse press events on any of our tracked objects
         if event.type() == QEvent.Type.MouseButtonPress:
-            # Block window switching if selection is locked
+            # Make this window active when clicked. (Checked boxes no
+            # longer block switching windows.)
             if hasattr(self, 'main_window') and self.main_window:
-                if not self.main_window.selection_locked:
-                    # Make this window active when clicked
-                    obj_name = obj.__class__.__name__
-                    print(f"🖱️  Clicked in {obj_name} '{self.window_id}' → Activating")
-                    self.main_window.set_active_window(self.window_id)
-                    self.setFocus()
-                else:
-                    print(f"🔒 Window switching blocked - selection is locked")
+                obj_name = obj.__class__.__name__
+                print(f"🖱️  Clicked in {obj_name} '{self.window_id}' → Activating")
+                self.main_window.set_active_window(self.window_id)
+                self.setFocus()
 
         # Always pass the event through for normal processing
         return False
@@ -929,12 +1265,6 @@ class VerseListWidget(QWidget):
         Args:
             event (QMouseEvent): Mouse press event
         """
-        # Block window switching if selection is locked
-        if hasattr(self, 'main_window') and self.main_window:
-            if self.main_window.selection_locked:
-                print(f"🔒 Window switching blocked - selection is locked")
-                return  # Don't allow window changes
-
         # Make this window active when clicked
         if hasattr(self, 'main_window'):
             print(f"🖱️  Clicked in window '{self.window_id}' → Activating")
@@ -970,7 +1300,10 @@ class VerseListWidget(QWidget):
 
         Supports:
             - Ctrl+A: Select all verses in the list
-            - Ctrl+D: Deselect all verses (unlock)
+            - Ctrl+D: Deselect all verses
+
+        Both do the same job as the Select All / Clear All buttons on the
+        selection bar.
 
         Args:
             event (QKeyEvent): The keyboard event
@@ -981,19 +1314,13 @@ class VerseListWidget(QWidget):
         if event.key() == Qt.Key.Key_A and event.modifiers() == Qt.KeyboardModifier.ControlModifier:
             self.select_all()
             print(f"📋 Ctrl+A: Selected all {len(self.verse_items)} verses in {self.window_id}")
-
-            # Lock selection mode (Ctrl+A = copy-only)
-            if hasattr(self, 'main_window') and self.main_window:
-                self.main_window.lock_selection_mode(is_ctrl_a=True)
-
             event.accept()
 
-        # Check for Ctrl+D (deselect all - unlock)
+        # Check for Ctrl+D (deselect all)
         elif event.key() == Qt.Key.Key_D and event.modifiers() == Qt.KeyboardModifier.ControlModifier:
             self.select_none()
             print(f"📋 Ctrl+D: Deselected all verses in {self.window_id}")
 
-            # Unlock happens automatically via checkbox change handler
             event.accept()
 
         else:

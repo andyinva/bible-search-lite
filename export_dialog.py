@@ -35,7 +35,17 @@ from PyQt6.QtGui import QTextDocument
 class ExportDialog(QDialog):
     """Dialog for configuring and executing verse exports"""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, source=None):
+        """
+        Args:
+            parent: The main window (BibleSearchProgram)
+            source (str, optional): Which source to pre-select when the
+                dialog opens: 'search' (Window 2), 'reading' (Window 3),
+                'subject' (Window 4) or 'messages'. The Export button on
+                a window's selection bar passes its own window here, so
+                the dialog opens already pointing at the right verses.
+                None keeps the old default (Search Results).
+        """
         super().__init__(parent)
         self.parent_app = parent
         self.setWindowTitle("Export Verses")
@@ -50,6 +60,52 @@ class ExportDialog(QDialog):
         os.makedirs(self.downloads_folder, exist_ok=True)
 
         self.setup_ui()
+
+        # Pre-select the source the caller asked for (see __init__ docstring)
+        self.preselect_source(source)
+
+    def preselect_source(self, source):
+        """
+        Tick the "Export Source" radio button that matches `source`.
+
+        Args:
+            source (str or None): 'search', 'reading', 'subject' or
+                'messages'. Anything else leaves the default untouched.
+        """
+        radio_for_source = {
+            'search': self.radio_search,
+            'reading': self.radio_reading,
+            'subject': self.radio_subject,
+            'messages': self.radio_messages,
+        }
+        radio = radio_for_source.get(source)
+        if radio is not None:
+            radio.setChecked(True)
+
+    def uncheck_exported_verses(self):
+        """
+        Uncheck the boxes that were just exported.
+
+        Only runs for "Selected verses only" exports from Windows 2, 3
+        or 4. Unchecking the boxes also hides that window's selection
+        bar, the same as after Copy or Acquire. Other windows are left
+        alone, so verses checked elsewhere are not lost.
+        """
+        if not self.radio_selected.isChecked():
+            return  # "All verses" export: no check boxes were involved
+
+        if self.radio_search.isChecked():
+            window_id = 'search'
+        elif self.radio_reading.isChecked():
+            window_id = 'reading'
+        elif self.radio_subject.isChecked():
+            window_id = 'subject'
+        else:
+            return  # Messages export has no check boxes
+
+        verse_lists = getattr(self.parent_app, 'verse_lists', {})
+        if window_id in verse_lists:
+            verse_lists[window_id].select_none()
 
     def setup_ui(self):
         """Set up the dialog UI"""
@@ -591,6 +647,8 @@ class ExportDialog(QDialog):
                 "Export Complete",
                 f"Successfully exported {len(verses)} verse(s) to:\n{filepath}"
             )
+            # The job is done, so clear the boxes that were exported
+            self.uncheck_exported_verses()
             self.accept()
 
     def on_export_to_printer(self):
@@ -634,4 +692,6 @@ class ExportDialog(QDialog):
                 "Print Complete",
                 f"Successfully sent {len(verses)} verse(s) to printer"
             )
+            # The job is done, so clear the boxes that were printed
+            self.uncheck_exported_verses()
             self.accept()

@@ -157,6 +157,10 @@ class SubjectVerseManager(QObject):
         self.acquire_btn.setEnabled(False)
         self.acquire_btn.clicked.connect(self.on_acquire_verses)
         controls_layout.addWidget(self.acquire_btn)
+        # Acquire now lives on the selection bar of Windows 2 and 3 (the
+        # windows where the verses are checked), so this old button is
+        # kept for the code that updates its state but is hidden.
+        self.acquire_btn.setVisible(False)
 
         # Delete (verses) button
         self.delete_btn = QPushButton("Delete")
@@ -195,11 +199,11 @@ class SubjectVerseManager(QObject):
         self.subject_verse_list.selection_changed.connect(
             self.on_subject_selection_changed
         )
-        # Also update Copy button when Window 4 selections change
-        if hasattr(self.parent_app, 'update_copy_button_style'):
-            self.subject_verse_list.selection_changed.connect(
-                self.parent_app.update_copy_button_style
-            )
+        # Connect Window 4's selection bar (Copy / Export / Select All /
+        # Clear All) to the main window. The bar appears at the bottom of
+        # Window 4 whenever one of its boxes is checked.
+        if hasattr(self.parent_app, 'connect_selection_bar'):
+            self.parent_app.connect_selection_bar(self.subject_verse_list)
 
         # Register with parent app
         self.parent_app.verse_lists['subject'] = self.subject_verse_list
