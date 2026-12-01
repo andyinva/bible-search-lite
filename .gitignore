@@ -105,3 +105,8 @@ database/bibles*.db
 
 # Folder the in-app updater writes the previous files to
 update_backup/
+
+# Variations databases built by build_variants_db.py. They are large, and
+# variants_full.db is built from every translation, including those under
+# copyright, so none of them belong in the public repository.
+database/variants*.db

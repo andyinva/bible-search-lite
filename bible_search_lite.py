@@ -6381,15 +6381,27 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
 
         dialog.exec()
 
-    # Where the updater reads from. update_files.txt on the main branch lists
-    # every file to replace, so new modules can be added to a release without
-    # changing the updater itself. UPDATE_FALLBACK_FILES is used only when that
-    # list cannot be downloaded.
-    UPDATE_BASE_URL = "https://raw.githubusercontent.com/andyinva/bible-search-lite/main/"
+    # Where the updater reads from.
+    #
+    # Updates come from the latest RELEASE on GitHub, not from the main
+    # branch. The main branch holds work in progress; a release is a fixed,
+    # tested snapshot with a tag such as v1.1.7. The updater asks GitHub
+    # which release is the latest, and then downloads the program files as
+    # they were at that tag. So work can be pushed to main at any time
+    # without it reaching users before it is released.
+    #
+    # update_files.txt in the release lists every file to replace, so new
+    # modules can be added to a release without changing the updater itself.
+    # UPDATE_FALLBACK_FILES is used only when that list cannot be downloaded.
+    UPDATE_REPO = "andyinva/bible-search-lite"
+    UPDATE_API_URL = "https://api.github.com/repos/andyinva/bible-search-lite/releases/latest"
+    UPDATE_RELEASE_PAGE = "https://github.com/andyinva/bible-search-lite/releases/latest"
+    UPDATE_RAW_URL = "https://raw.githubusercontent.com/andyinva/bible-search-lite/"
     UPDATE_FALLBACK_FILES = [
         "bible_search_lite.py", "bible_search.py", "bible_search_service.py",
         "subject_manager.py", "subject_verse_manager.py", "subject_comment_manager.py",
-        "export_dialog.py", "VERSION.txt", "SEARCH_OPERATORS.md",
+        "export_dialog.py", "translation_compare.py", "verse_evaluator.py",
+        "VERSION.txt", "SEARCH_OPERATORS.md",
         "bible_search_ui/__init__.py", "bible_search_ui/ui/__init__.py",
         "bible_search_ui/ui/widgets.py", "bible_search_ui/ui/dialogs.py",
         "bible_search_ui/config/__init__.py", "bible_search_ui/config/config_manager.py",
@@ -6409,20 +6421,73 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
             parts.append(int(digits) if digits else 0)
         return tuple(parts)
 
+    def update_base_url(self, tag):
+        """
+        Return the web address the files of one release are downloaded from.
+
+        Args:
+            tag (str): The release tag, for example "v1.1.7".
+        """
+        return self.UPDATE_RAW_URL + tag + "/"
+
+    def latest_release_tag(self):
+        """
+        Ask GitHub for the tag of the latest published release.
+
+        Two ways are tried:
+          1. GitHub's API, which answers with a small JSON document
+             holding "tag_name".
+          2. If that fails (GitHub limits how often the API may be asked
+             from one internet address), the "latest release" web page,
+             which forwards to an address ending in the tag.
+
+        Returns:
+            str: The tag, for example "v1.1.7".
+
+        Raises:
+            urllib.error.URLError: When GitHub cannot be reached.
+            ValueError: When no usable release tag was found.
+        """
+        import json
+        import re
+
+        tag = ""
+        try:
+            request = urllib.request.Request(self.UPDATE_API_URL, headers={
+                "User-Agent": "BibleSearchLite",            # GitHub's API requires one
+                "Accept": "application/vnd.github+json",
+            })
+            with urllib.request.urlopen(request, timeout=10) as response:
+                tag = json.loads(response.read().decode("utf-8")).get("tag_name", "")
+        except Exception:
+            tag = ""
+
+        if not tag:
+            # Second way: follow the "latest release" page to its real address
+            request = urllib.request.Request(self.UPDATE_RELEASE_PAGE,
+                                             headers={"User-Agent": "BibleSearchLite"})
+            with urllib.request.urlopen(request, timeout=10) as response:
+                final_address = response.geturl()
+            if "/releases/tag/" in final_address:
+                tag = final_address.rsplit("/releases/tag/", 1)[1].strip("/")
+
+        # The tag becomes part of a web address, so accept only plain
+        # version-like text (letters, digits, dot, dash, underscore)
+        if not tag or not re.fullmatch(r"[A-Za-z0-9._-]+", tag):
+            raise ValueError("No published release was found on GitHub")
+        return tag
+
     def check_for_updates(self):
-        """Check for application updates on GitHub"""
+        """Check GitHub for a newer release of the program"""
         try:
             # Show checking message
             self.set_message("\u23f3 Checking for updates...")
             QApplication.processEvents()  # Update UI immediately
 
-            # Fetch version from GitHub
-            version_url = self.UPDATE_BASE_URL + "VERSION.txt"
-
+            # Ask GitHub which release is the latest
             try:
-                with urllib.request.urlopen(version_url, timeout=10) as response:
-                    latest_version = response.read().decode('utf-8').strip()
-            except urllib.error.URLError as e:
+                latest_version = self.latest_release_tag()
+            except (urllib.error.URLError, ValueError) as e:
                 QMessageBox.warning(
                     self,
                     "Update Check Failed",
@@ -6449,7 +6514,7 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
                 )
 
                 if reply == QMessageBox.StandardButton.Yes:
-                    self.download_update()
+                    self.download_update(latest_version)
                 else:
                     self.set_message("Update cancelled")
             else:
@@ -6470,13 +6535,16 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
             )
             self.set_message("\u274c Update check error")
 
-    def fetch_update_file_list(self):
+    def fetch_update_file_list(self, base_url):
         """
-        Read update_files.txt from GitHub. Falls back to the built-in list if
-        the file cannot be fetched, so older releases still update.
+        Read update_files.txt from the release. Falls back to the built-in
+        list if the file cannot be fetched, so older releases still update.
+
+        Args:
+            base_url (str): Where the release's files are (update_base_url).
         """
         try:
-            with urllib.request.urlopen(self.UPDATE_BASE_URL + "update_files.txt", timeout=10) as response:
+            with urllib.request.urlopen(base_url + "update_files.txt", timeout=10) as response:
                 lines = response.read().decode("utf-8").splitlines()
             files = [ln.strip() for ln in lines if ln.strip() and not ln.strip().startswith("#")]
             if files:
@@ -6485,23 +6553,49 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
             pass
         return list(self.UPDATE_FALLBACK_FILES)
 
-    def download_update(self):
+    def download_update(self, tag):
         """
-        Download and install an application update.
+        Download and install the release with the given tag.
 
-        Every file named in update_files.txt is downloaded to a temporary
-        folder first. Only when all of them have arrived are the old files
-        backed up (to update_backup/) and replaced, so a failed or cancelled
-        download can never leave the program half updated.
+        Args:
+            tag (str): The release tag to install, for example "v1.1.7"
+                (from latest_release_tag).
+
+        The update is done in three steps, so that the program can never
+        be left half updated:
+
+          1. Every file named in update_files.txt is downloaded to a
+             temporary folder. Nothing in the program folder is touched.
+          2. The downloaded files are checked: each Python file must be
+             readable Python. A damaged download, or a file written for
+             a newer Python than this computer has, is caught here. The
+             version written inside the new bible_search_lite.py must
+             also match the release tag; otherwise the program would go
+             on offering the same update for ever.
+          3. The old files are copied to update_backup/ and the new ones
+             moved in. If anything goes wrong part way through, the files
+             already replaced are put back from the backup.
         """
         import tempfile
         import shutil
+        import re
 
+        base_url = self.update_base_url(tag)
         app_dir = os.path.dirname(os.path.abspath(__file__))
         temp_dir = tempfile.mkdtemp(prefix="bsl_update_")
         progress = None
+        installing = False      # True once files in the program folder are being replaced
+        replaced = []           # (program file, its backup or None) for each file put in so far
         try:
-            files = self.fetch_update_file_list()
+            files = self.fetch_update_file_list(base_url)
+
+            # The list comes from the internet, so make sure every entry
+            # stays inside the program folder (no "..", no absolute paths).
+            for rel_path in files:
+                parts = rel_path.split("/")
+                if (rel_path.startswith("/") or "\\" in rel_path or ":" in rel_path
+                        or any(part in ("", ".", "..") for part in parts)):
+                    raise Exception(f"The update list names a file outside the program folder: {rel_path}")
 
             progress = QProgressDialog("Downloading update...", "Cancel", 0, len(files), self)
             progress.setWindowTitle("Updating Bible Search Lite")
@@ -6517,26 +6611,55 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
                 QApplication.processEvents()
                 target = os.path.join(temp_dir, *rel_path.split("/"))
                 os.makedirs(os.path.dirname(target), exist_ok=True)
-                with urllib.request.urlopen(self.UPDATE_BASE_URL + rel_path, timeout=30) as response:
+                with urllib.request.urlopen(base_url + rel_path, timeout=30) as response:
                     data = response.read()
-                if not data:
+                if not data and not rel_path.endswith("__init__.py"):
+                    # (An __init__.py is allowed to be an empty file)
                     raise Exception(f"{rel_path} came back empty")
+
+                # Step 2: a Python file must at least be readable Python
+                if rel_path.endswith(".py"):
+                    try:
+                        compile(data, rel_path, "exec")
+                    except (SyntaxError, ValueError) as error:
+                        raise Exception(
+                            f"{rel_path} did not arrive intact, or needs a newer "
+                            f"version of Python than this computer has ({error})")
+
+                # The main program file carries its version number
+                # (VERSION = "1.1.7"). It must be the version of this
+                # release. If the release was published without changing
+                # that line, installing it would leave the program still
+                # believing it is the old version, and it would offer the
+                # same update every time. Better to stop here.
+                if rel_path == "bible_search_lite.py":
+                    found = re.search(rb'^VERSION\s*=\s*["\']([^"\']+)["\']', data, re.MULTILINE)
+                    inside = found.group(1).decode("ascii", "replace") if found else "unknown"
+                    if not found or self.version_tuple(inside) != self.version_tuple(tag):
+                        raise Exception(
+                            f"Release {tag} was published with version {inside} written "
+                            f"inside the program, so it cannot be installed by the updater. "
+                            f"Please let the author know")
+
                 with open(target, "wb") as handle:
                     handle.write(data)
 
-            # Step 2: back up the current files, then move the new ones in
+            # Step 3: back up the current files, then move the new ones in
             progress.setLabelText("Installing ...")
             QApplication.processEvents()
             backup_dir = os.path.join(app_dir, "update_backup")
             os.makedirs(backup_dir, exist_ok=True)
+            installing = True
             for rel_path in files:
                 parts = rel_path.split("/")
                 current = os.path.join(app_dir, *parts)
+                backup = None
                 if os.path.exists(current):
                     backup = os.path.join(backup_dir, *parts)
                     os.makedirs(os.path.dirname(backup), exist_ok=True)
                     shutil.copy2(current, backup)
                 os.makedirs(os.path.dirname(current), exist_ok=True)
+                replaced.append((current, backup))
                 shutil.move(os.path.join(temp_dir, *parts), current)
 
             progress.setValue(len(files))
@@ -6545,7 +6668,7 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
             QMessageBox.information(
                 self,
                 "Update Complete",
-                f"Bible Search Lite has been updated successfully "
+                f"Bible Search Lite has been updated to {tag} "
                 f"({len(files)} files).\n\n"
                 "Please restart the application for changes to take effect.\n\n"
                 f"The previous files were saved in:\n{backup_dir}"
@@ -6555,12 +6678,29 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
         except Exception as e:
             if progress is not None:
                 progress.close()
+
+            # If the failure came while files were being replaced, put the
+            # earlier files back so the program is whole again.
+            outcome = "Nothing has been changed."
+            if installing:
+                try:
+                    for current, backup in reversed(replaced):
+                        if backup is not None:
+                            shutil.copy2(backup, current)      # put the old file back
+                        elif os.path.exists(current):
+                            os.remove(current)                 # a new file: take it out again
+                    outcome = "The files already replaced have been put back, so nothing has changed."
+                except Exception as restore_error:
+                    outcome = ("Some files were replaced and could not be put back "
+                               f"({restore_error}). The previous files are in the "
+                               "update_backup folder inside the program folder.")
+
             if "cancelled" not in str(e).lower():
                 QMessageBox.critical(
                     self,
                     "Update Failed",
-                    f"Failed to download update:\n\n{e}\n\n"
-                    f"Nothing has been changed. You can update manually from:\n"
+                    f"Failed to install the update:\n\n{e}\n\n"
+                    f"{outcome} You can update manually from:\n"
                     f"https://github.com/andyinva/bible-search-lite"
                 )
             self.set_message("\u274c Update failed")

@@ -37,7 +37,11 @@ RELEASE_VERSION = "v1.1.6"  # Update this to match your release tag
 
 # GitHub URLs
 RELEASE_BASE_URL = f"https://github.com/{GITHUB_USER}/{GITHUB_REPO}/releases/download/{RELEASE_VERSION}"
-RAW_BASE_URL = f"https://raw.githubusercontent.com/{GITHUB_USER}/{GITHUB_REPO}/main"
+# Program files are taken from the SAME release tag as the database, not
+# from the main branch. The main branch holds work in progress; a release
+# tag is a fixed, tested snapshot. So everyone who installs a given release
+# gets exactly the same program, however much has been pushed to main since.
+RAW_BASE_URL = f"https://raw.githubusercontent.com/{GITHUB_USER}/{GITHUB_REPO}/{RELEASE_VERSION}"
 
 def print_header(title):
     """Print a formatted header"""
@@ -326,11 +330,48 @@ def setup_database():
     except Exception as e:
         print(f"  ⚠️  Warning: Could not remove temp files: {e}")
 
+def release_file_list(builtin_files):
+    """
+    Work out which program files to download for this release.
+
+    Each release carries its own list of program files, update_files.txt
+    (the same list the in-app updater uses). Reading it from the release
+    means this installer always asks for exactly the files that release
+    has, even when the installer itself is newer or older than the release.
+
+    Args:
+        builtin_files (list): The list built into this installer, used
+            when update_files.txt cannot be read, and as the source of the
+            extra files that are not program modules (README, run script).
+
+    Returns:
+        list: Relative paths of the files to download.
+    """
+    try:
+        with urllib.request.urlopen(f"{RAW_BASE_URL}/update_files.txt", timeout=15) as response:
+            lines = response.read().decode("utf-8").splitlines()
+        listed = [ln.strip() for ln in lines if ln.strip() and not ln.strip().startswith("#")]
+    except Exception:
+        listed = []
+
+    if not listed:
+        print("  (update_files.txt not found in the release; using the built-in file list)")
+        return list(builtin_files)
+
+    # Extras: files in the built-in list that are not Python modules, such
+    # as the README and the run script. Modules come only from the release
+    # list, so a module the release does not have is never asked for.
+    extras = [f for f in builtin_files if not f.endswith(".py") and f not in listed]
+    return listed + extras
+
+
 def download_application_files():
     """Download application source files from GitHub"""
     print_header("Step 2: Download Application Files")
 
-    # Files to download from the main branch
+    # Files to download from the release tag (see RAW_BASE_URL above).
+    # This built-in list is only the fallback: the release's own
+    # update_files.txt is used when it can be read (see release_file_list).
     files = [
         'bible_search_lite.py',
         'bible_search.py',
@@ -371,13 +412,16 @@ def download_application_files():
         'bible_search_ui/controllers/search_controller.py',
     ]
 
-    all_files = files + ui_files
+    all_files = release_file_list(files + ui_files)
 
     success_count = 0
     fail_count = 0
 
     for file_path in all_files:
         url = f"{RAW_BASE_URL}/{file_path}"
+        # Make sure the folder the file goes into exists
+        if os.path.dirname(file_path):
+            os.makedirs(os.path.dirname(file_path), exist_ok=True)
 
         if download_file(url, file_path):
             success_count += 1
