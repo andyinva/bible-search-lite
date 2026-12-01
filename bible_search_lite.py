@@ -4375,6 +4375,24 @@ class BibleSearchProgram(QMainWindow):
 
         layout.addSpacing(20)
 
+        # Button for the newer features (Compare, Ask AI, selection bar ...)
+        new_btn = QPushButton("New Features: Compare, Ask AI, Selection Bar")
+        new_btn.setMinimumHeight(50)
+        new_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #00897B;
+                color: white;
+                font-size: 12px;
+                font-weight: bold;
+                border-radius: 5px;
+            }
+            QPushButton:hover {
+                background-color: #00695C;
+            }
+        """)
+        new_btn.clicked.connect(lambda: (dialog.accept(), self.show_new_features_help()))
+        layout.addWidget(new_btn)
+
         # Button for Window 2 (Search)
         search_btn = QPushButton("Window 2: Search Results Help")
         search_btn.setMinimumHeight(50)
@@ -4528,6 +4546,283 @@ class BibleSearchProgram(QMainWindow):
 
         dialog.exec()
 
+    def show_new_features_help(self):
+        """
+        Show help for the newer features in one tabbed window:
+        the selection bar, Compare search, Ask AI, the new ways of
+        typing verse references, and the new settings.
+
+        Each tab is a block of simple HTML, the same as the other help
+        windows, so the text is easy to edit.
+        """
+        from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QTabWidget,
+                                     QTextEdit, QLabel, QPushButton, QWidget)
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QFont
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Bible Search Help - New Features")
+        dialog.setMinimumSize(750, 650)
+        layout = QVBoxLayout(dialog)
+
+        title = QLabel("New Features")
+        title_font = QFont()
+        title_font.setPointSize(14)
+        title_font.setBold(True)
+        title.setFont(title_font)
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(title)
+
+        tabs = QTabWidget()
+
+        def add_tab(tab_title, html_text):
+            """Add one read-only page of help text to the tabs."""
+            page = QWidget()
+            page_layout = QVBoxLayout(page)
+            text = QTextEdit()
+            text.setReadOnly(True)
+            text.setHtml(html_text)
+            page_layout.addWidget(text)
+            tabs.addTab(page, tab_title)
+
+        # ---- Tab 1: overview ----
+        add_tab("What's New", """
+        <h2>What's New</h2>
+        <p>A short list of what has been added. Each item has its own tab with the details.</p>
+        <table border="1" cellpadding="6" cellspacing="0">
+            <tr><th>Feature</th><th>What it does</th><th>Where</th></tr>
+            <tr><td><b>Selection bar</b></td>
+                <td>Copy, Export, Acquire, Select All and Clear All for the verses you have checked</td>
+                <td>Bottom of Windows 2, 3 and 4, when a box is checked</td></tr>
+            <tr><td><b>Compare search</b></td>
+                <td>Shows each King James verse once, with the different wording of the other translations under it</td>
+                <td><b>Compare</b> button, Window 2</td></tr>
+            <tr><td><b>Ask AI</b></td>
+                <td>Put questions to an AI about the verses on screen, with follow-up questions</td>
+                <td><b>Ask</b> button, Window 2; answers on the <b>Ask AI</b> page of Window 1</td></tr>
+            <tr><td><b>Verse lists and runs</b></td>
+                <td>Ezk 7:15 - 20 &nbsp; Ezk 7:15, 16 &nbsp; Ezk 7 &nbsp; Dan 11:*</td>
+                <td>Search box</td></tr>
+            <tr><td><b>Plus sign</b></td>
+                <td>new + spirit means new AND spirit</td>
+                <td>Search box</td></tr>
+            <tr><td><b>Two pages in Window 1</b></td>
+                <td>Messages and Ask AI are kept apart; the text fills the window</td>
+                <td><b>Messages</b> and <b>Ask AI</b> buttons, Window 1 title bar</td></tr>
+            <tr><td><b>New settings</b></td>
+                <td>How many results load at a time, Compare options, Ask AI key and model</td>
+                <td>Gear button</td></tr>
+        </table>
+
+        <h3>Things that changed</h3>
+        <ul>
+            <li>The <b>Copy</b> and <b>Export</b> buttons that used to be in Window 1 are now on the selection bar of each window</li>
+            <li>The <b>Acquire</b> buttons are now on the selection bar of Windows 2 and 3</li>
+            <li>The blinking reminder and the lock while boxes were checked are gone. You can click verses and switch windows with boxes checked</li>
+            <li><b>Export Messages</b> in Window 1 exports the message database</li>
+            <li>An <b>OR</b> between quoted words, such as "war" OR "wars", now finds verses with either word</li>
+        </ul>
+        """)
+
+        # ---- Tab 2: selection bar ----
+        add_tab("Selection Bar", """
+        <h2>The Selection Bar</h2>
+        <p>Check the box beside any verse in Window 2, 3 or 4 and a yellow bar appears at the bottom of that window. It shows how many verses are checked and holds everything you can do with them.</p>
+
+        <h3>The buttons</h3>
+        <ul>
+            <li><b>Copy:</b> copies the checked verses to the clipboard, then unchecks them</li>
+            <li><b>Export:</b> opens the Export window, already set to this window and to "Selected verses only". The boxes are unchecked after a successful export or print</li>
+            <li><b>Acquire:</b> adds the checked verses to the subject chosen in Window 3's subject box (or the subject showing in Window 4), then unchecks them. Windows 2 and 3 only</li>
+            <li><b>Select All:</b> checks every verse in the window (same as Ctrl+A)</li>
+            <li><b>Clear All:</b> unchecks every verse in the window (same as Ctrl+D). The bar disappears</li>
+        </ul>
+
+        <h3>Good to know</h3>
+        <ul>
+            <li><b>Each window is separate.</b> A bar's buttons act only on the verses checked in its own window. Verses checked in another window are left alone</li>
+            <li><b>Nothing is locked.</b> You can keep clicking verses and switching windows while boxes are checked. The bar stays until you choose a button or uncheck the boxes</li>
+            <li>A new search, or loading a different passage, replaces the list and so clears its check boxes</li>
+            <li>Copying or acquiring more than 50 verses asks you to confirm first</li>
+            <li>Checked verses are also the <b>focus verses</b> for Ask AI (see that tab)</li>
+        </ul>
+        """)
+
+        # ---- Tab 3: Compare search ----
+        add_tab("Compare Search", """
+        <h2>Compare Search</h2>
+        <p>Type a search as usual and click <b>Compare</b> instead of Search. It answers the question: how do the translations differ in these verses?</p>
+
+        <h3>What you see</h3>
+        <ul>
+            <li>Each verse appears <b>once</b>, in the King James Version, in Bible order</li>
+            <li>Under it is a line with the wording other translations use. The number in brackets is how many translations use that wording:<br>
+                &nbsp;&nbsp;<i>without form: formless (5), waste (3)</i></li>
+            <li>Click <b>[+ 4 more]</b> or <b>[details]</b> at the end of the line to open the full list, with the translation codes. Click <b>[show less]</b> to close it</li>
+            <li>A translation that words the whole verse differently is shown in full in the opened list, under "Worded differently throughout"</li>
+        </ul>
+
+        <h3>It searches the other translations too</h3>
+        <p>A verse is found even when only another translation uses your word. Search for <b>hovering</b> and Genesis 1:2 is returned, marked "Found in ... (not in the KJV wording)", with the word highlighted in the alternatives.</p>
+
+        <h3>Which translations are compared</h3>
+        <ul>
+            <li>The ones ticked under <b>Translations</b></li>
+            <li>If only the KJV is ticked, a standard set of modern-spelling translations is used</li>
+        </ul>
+
+        <h3>Routine differences</h3>
+        <p>Differences that are only old and modern English are hidden, so the real ones stand out: thee/you, hath/has, shall/will, cometh/comes, LORD/Jehovah/Yahweh. To see them, untick the Compare option in Settings (gear button).</p>
+
+        <h3>Works with</h3>
+        <ul>
+            <li>Verse references: <b>Ezk 7:15, 16</b> or <b>Dan 11:*</b> with Compare shows the differences for just those verses</li>
+            <li>Check boxes, Copy, Export and Acquire, which use the King James verse</li>
+            <li>Ask AI, which is sent the differences along with the verses</li>
+        </ul>
+
+        <h3>Speed</h3>
+        <p>A Compare search looks in every compared translation, so a common word takes longer than a normal search.</p>
+        """)
+
+        # ---- Tab 4: Ask AI ----
+        add_tab("Ask AI", """
+        <h2>Ask AI</h2>
+        <p>Put questions to Claude, an AI model, about the verses showing in Window 2, and carry on with follow-up questions.</p>
+
+        <h3>Setting up (once)</h3>
+        <ol>
+            <li>Get an API key from the Claude Platform website (platform.claude.com). This is a separate account from a Claude subscription, and each question is charged to it</li>
+            <li>Click the gear button, then <b>Ask AI Settings (API key)</b></li>
+            <li>Paste the key and click Save</li>
+        </ol>
+        <p>The key is kept in a file in your home folder, not in the program folder.</p>
+
+        <h3>Asking</h3>
+        <ol>
+            <li>Run a Search or Compare so the verses are in Window 2</li>
+            <li>Tick the verses your questions are about (optional)</li>
+            <li>Click <b>Ask</b>. Window 1 switches to its Ask AI page</li>
+            <li>Type a question in the box and press Enter</li>
+            <li>Ask follow-up questions. The AI is given the earlier questions and answers each time</li>
+        </ol>
+
+        <h3>Focus verses and context</h3>
+        <ul>
+            <li><b>Ticked verses are the focus.</b> The other verses on screen are sent as context</li>
+            <li><b>Include whole chapter</b> also sends the rest of the chapter. So you can search just <i>Ezk 7:15, 16</i>, tick both, and have them read in the light of all of chapter 7. It is used when the verses come from 4 chapters or fewer</li>
+            <li>The line under the question box shows what will be sent, for example: <i>2 verses on screen | focus: KJV Ezk 7:15, KJV Ezk 7:16 | with Ezk 7 (KJV)</i></li>
+            <li>Changing the ticks during a conversation keeps the conversation going and tells the AI the new focus</li>
+            <li>After a <b>Compare</b> search the translation differences are sent as well</li>
+        </ul>
+
+        <h3>The buttons</h3>
+        <ul>
+            <li><b>Send:</b> sends the question (same as Enter)</li>
+            <li><b>Summarize:</b> asks for a standard overview of the verses. Its wording can be changed in Ask AI Settings</li>
+            <li><b>Copy Chat / Save Chat:</b> copy or save the questions and answers. Save offers a text file, Markdown or a web page</li>
+            <li><b>Clear Chat:</b> removes the questions and answers and starts afresh</li>
+            <li><b>Messages / Ask AI</b> (Window 1 title bar): switch between the program's messages and the Ask AI page</li>
+        </ul>
+
+        <h3>Conversations</h3>
+        <ul>
+            <li>A conversation belongs to the verses that were showing when it started</li>
+            <li>A new search starts a new conversation under its own heading. Earlier ones stay on the page until you click Clear Chat</li>
+        </ul>
+
+        <h3>Cost</h3>
+        <ul>
+            <li>The cost of the last question and the running total are shown under the question box</li>
+            <li>The standard model is the lowest cost one. A deeper, dearer model can be chosen in Ask AI Settings</li>
+            <li>More than 100 verses asks you to confirm before sending</li>
+            <li>Only the verses loaded in Window 2 are sent</li>
+        </ul>
+
+        <h3>A caution</h3>
+        <p>An AI answer is a study aid and can be mistaken. It is given English translations only, so what it says about the Hebrew or Greek comes from its general knowledge. Check its answers against the verses.</p>
+        """)
+
+        # ---- Tab 5: references and operators ----
+        add_tab("References && Operators", """
+        <h2>Verse References</h2>
+        <p>Type a reference in the search box instead of words. These work with both Search and Compare.</p>
+        <table border="1" cellpadding="6" cellspacing="0">
+            <tr><th>You type</th><th>You get</th></tr>
+            <tr><td><b>Ezk 7:15</b></td><td>one verse</td></tr>
+            <tr><td><b>Ezk 7:15 - 20</b></td><td>verses 15 through 20 (spaces around the dash are optional)</td></tr>
+            <tr><td><b>Ezk 7:15, 16</b></td><td>verses 15 and 16</td></tr>
+            <tr><td><b>Ezk 7:15-17, 20</b></td><td>15 through 17, and 20</td></tr>
+            <tr><td><b>Ezk 7:25 - 8:3</b></td><td>a run that carries on into the next chapter</td></tr>
+            <tr><td><b>Ezk 7</b></td><td>the whole chapter</td></tr>
+            <tr><td><b>Dan 11:*</b></td><td>the whole chapter (the star means every verse)</td></tr>
+        </table>
+        <ul>
+            <li>Quotation marks around a reference are ignored</li>
+            <li>A run cannot cross from one book into the next</li>
+            <li>The star in <b>Dan 11:*</b> does not need quotation marks. A star in a word search, such as "lov*", still does</li>
+        </ul>
+
+        <h2>The Plus Sign</h2>
+        <ul>
+            <li><b>new + spirit + Christ</b> means the same as <b>new AND spirit AND Christ</b></li>
+            <li>Spaces around the plus are optional: <b>new+spirit</b></li>
+            <li>Words typed with nothing between them are also treated as AND</li>
+        </ul>
+
+        <h2>OR Between Quoted Words</h2>
+        <ul>
+            <li><b>"war" OR "wars"</b> finds verses with either word</li>
+            <li><b>"war" OR "sing*"</b> mixes an exact word and a wildcard</li>
+            <li><b>("war" OR "wars") AND "peace"</b> uses brackets to group</li>
+            <li>Quoted words match whole words only: "war" does not match "warfare". Without quotes, <b>war</b> matches any word containing those letters</li>
+        </ul>
+        """)
+
+        # ---- Tab 6: settings ----
+        add_tab("Settings", """
+        <h2>New Settings</h2>
+        <p>Click the gear button in the Window 1 title bar.</p>
+
+        <h3>Search results loaded at a time</h3>
+        <ul>
+            <li>How many verses are put into Window 2 at once: 300, 500, 1000 or 2000</li>
+            <li>The first batch appears after a search. The <b>Load Next</b> button beside the messages brings in the next batch</li>
+            <li>Larger batches take longer to appear, and the window waits while they load</li>
+        </ul>
+
+        <h3>Compare search: hide routine differences</h3>
+        <ul>
+            <li>Ticked (the standard setting): thee/you, hath/has, LORD/Jehovah and similar pairs are treated as the same word</li>
+            <li>Unticked: every difference is listed</li>
+            <li>Takes effect on the next Compare search</li>
+        </ul>
+
+        <h3>Ask AI Settings (API key)</h3>
+        <ul>
+            <li><b>API key:</b> needed for Ask AI. Kept in your home folder. Clear the box to remove it</li>
+            <li><b>Model:</b> the lowest cost model is standard; a deeper model costs about 20 times as much</li>
+            <li><b>What the Summarize button asks:</b> the wording of the standard summary request</li>
+        </ul>
+
+        <h3>Window 1</h3>
+        <ul>
+            <li>The message text now fills the whole height of Window 1. Drag the bar under Window 1 to see more</li>
+            <li>When an answer arrives and Window 1 is short, it is made taller so the answer can be read. It goes back when you return to Messages</li>
+        </ul>
+        """)
+
+        layout.addWidget(tabs)
+
+        close_layout = QHBoxLayout()
+        close_layout.addStretch()
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(dialog.accept)
+        close_layout.addWidget(close_btn)
+        layout.addLayout(close_layout)
+
+        dialog.exec()
+
     def show_search_window_tips(self):
         """Show comprehensive search help with tabbed dialog"""
         from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QTabWidget,
@@ -4603,7 +4898,7 @@ class BibleSearchProgram(QMainWindow):
         <h3>Working with Results</h3>
         <ul>
             <li><b>Click a verse:</b> Loads context in Window 3 (Reading Window)</li>
-            <li><b>Check boxes:</b> Select verses for Copy or Acquire</li>
+            <li><b>Check boxes:</b> Select verses for Copy, Export or Acquire, or as the focus verses for Ask AI</li>
             <li><b>Ctrl+A:</b> Select all verses (same as Select All on the selection bar)</li>
             <li><b>Ctrl+D:</b> Deselect all verses</li>
         </ul>
@@ -4619,8 +4914,11 @@ class BibleSearchProgram(QMainWindow):
         <h3>Buttons</h3>
         <ul>
             <li><b>Search:</b> Execute search with current settings</li>
+            <li><b>Compare:</b> Search, then show each King James verse once with the other translations' wording under it</li>
+            <li><b>Ask:</b> Open the Ask AI page of Window 1 to put questions about the verses showing here</li>
             <li><b>Clear:</b> Remove all search results</li>
-            <li><b>Copy:</b> On the selection bar. Copies this window's checked verses to the clipboard</li>
+            <li><b>Copy, Export, Acquire:</b> On the selection bar at the bottom of this window, which appears when a box is checked</li>
+            <li><b>Load Next:</b> Beside the messages in Window 1. Loads the next batch of results (the batch size is in Settings)</li>
             <li><b>Translations:</b> Choose which Bible versions to search</li>
             <li><b>Filter:</b> Shows word variations found in search results. Click to select which variations to include.</li>
         </ul>
@@ -4636,7 +4934,7 @@ class BibleSearchProgram(QMainWindow):
         <ul>
             <li>Active window has a <b>blue border</b></li>
             <li>Click anywhere in the window to activate it</li>
-            <li>Copy and Acquire work on the active window</li>
+            <li>Copy, Export and Acquire are on each window's own selection bar and act on that window's checked verses</li>
         </ul>
         """)
         tab1_layout.addWidget(text1)
@@ -4940,6 +5238,22 @@ class BibleSearchProgram(QMainWindow):
             <li><b>faith AND works</b> → James 2:14-26 area</li>
             <li><b>prayer AND fasting</b> → Matthew 17:21, Mark 9:29</li>
             <li><b>peace OR joy</b> → verses with either concept</li>
+            <li><b>"war" OR "wars"</b> → verses with either exact word</li>
+            <li><b>new + spirit</b> → the plus sign means AND</li>
+        </ul>
+
+        <h3>Verse Reference Examples</h3>
+        <ul>
+            <li><b>Ezk 7:15 - 20</b> → Ezekiel 7, verses 15 through 20</li>
+            <li><b>Ezk 7:15, 16</b> → just those two verses</li>
+            <li><b>Dan 11:*</b> or <b>Dan 11</b> → the whole of Daniel 11</li>
+            <li><b>Ezk 7:25 - 8:3</b> → from one chapter into the next</li>
+        </ul>
+
+        <h3>Compare and Ask Examples</h3>
+        <ul>
+            <li>Type <b>hovering</b> and click <b>Compare</b> → Genesis 1:2 in the KJV, with "moved upon → was hovering over" shown beneath</li>
+            <li>Type <b>Ezk 7:15, 16</b>, click <b>Compare</b>, tick both verses, click <b>Ask</b> and type a question → the AI answers about those two verses in the light of chapter 7</li>
         </ul>
 
         <h3>Combined Advanced Examples</h3>
@@ -5025,6 +5339,17 @@ class BibleSearchProgram(QMainWindow):
             <li>Use exact phrases instead of single words</li>
             <li>Apply book or testament filters</li>
             <li>Remove wildcards for precision</li>
+        </ul>
+
+        <h4>Only Part of the Results Showing?</h4>
+        <ul>
+            <li>Results load a batch at a time. Click <b>Load Next</b> beside the messages in Window 1 for the next batch</li>
+            <li>The batch size (300 to 2000) can be changed in Settings</li>
+        </ul>
+
+        <h4>Want to See How Translations Differ?</h4>
+        <ul>
+            <li>Click <b>Compare</b> instead of Search</li>
         </ul>
 
         <h3>Best Practices</h3>
@@ -5410,7 +5735,7 @@ class BibleSearchProgram(QMainWindow):
             <li><b>Create a Subject:</b> Click + next to Subjects dropdown</li>
             <li><b>Search for verses:</b> Use Window 2 to find relevant verses</li>
             <li><b>Check verses:</b> Select verses in Window 2 or 3</li>
-            <li><b>Acquire:</b> Click Acquire button to save to current subject</li>
+            <li><b>Acquire:</b> Click Acquire on the selection bar at the bottom of that window to save to the current subject</li>
             <li><b>View collection:</b> All saved verses appear in Window 4</li>
         </ol>
 
@@ -5422,7 +5747,8 @@ class BibleSearchProgram(QMainWindow):
             <li><b>Subjects dropdown:</b> Select which subject to view/edit</li>
             <li><b>+ (Subjects):</b> Create new subject in current group</li>
             <li><b>- (Subjects):</b> Delete current subject and all its verses</li>
-            <li><b>Acquire button:</b> Add checked verses to current subject</li>
+            <li><b>Acquire:</b> On the selection bar of Window 2 or 3. Adds that window's checked verses to the current subject</li>
+            <li><b>Copy / Export:</b> On Window 4's own selection bar, which appears when a subject verse is checked</li>
             <li><b>Delete Verses:</b> Remove checked verses from subject</li>
             <li><b>Clear button:</b> Remove all verses from current subject</li>
         </ul>
@@ -5529,7 +5855,7 @@ class BibleSearchProgram(QMainWindow):
             <li>Review the results</li>
             <li>Check boxes next to relevant verses</li>
             <li>Make sure Window 4 shows the target subject</li>
-            <li>Click <b>Acquire</b> button</li>
+            <li>Click <b>Acquire</b> on the selection bar at the bottom of Window 2</li>
             <li>Verses are added to the current subject</li>
         </ol>
 
@@ -5538,7 +5864,7 @@ class BibleSearchProgram(QMainWindow):
             <li>Click a verse in Window 2 to load context</li>
             <li>Read the surrounding verses in Window 3</li>
             <li>Check boxes for additional relevant context verses</li>
-            <li>Click <b>Acquire</b> button</li>
+            <li>Click <b>Acquire</b> on the selection bar at the bottom of Window 3</li>
             <li>Both searched verse and context verses are saved</li>
         </ol>
 
@@ -5850,7 +6176,7 @@ class BibleSearchProgram(QMainWindow):
 <h4>1. Export Search Results to Excel</h4>
 <ol>
 <li>Search for "faith" in Window 2</li>
-<li>Click <b>Export</b> button</li>
+<li>Check a verse (or click <b>Select All</b>), then click <b>Export</b> on the selection bar at the bottom of Window 2</li>
 <li>Select <b>Search Results (Window 2)</b></li>
 <li>Choose <b>All verses</b> or check specific verses and select <b>Selected only</b></li>
 <li>Select <b>CSV (Comma delimited)</b></li>
@@ -5862,7 +6188,7 @@ class BibleSearchProgram(QMainWindow):
 <ol>
 <li>Open Windows 4 & 5 (click 📑 button)</li>
 <li>Select subject in Window 4 dropdown</li>
-<li>Click <b>Export</b> button</li>
+<li>Check a verse in Window 4, then click <b>Export</b> on its selection bar</li>
 <li>Select <b>Subject Verses (Window 4)</b></li>
 <li>Choose <b>All verses in subject</b></li>
 <li>Check <b>Include comments</b></li>
@@ -5875,7 +6201,7 @@ class BibleSearchProgram(QMainWindow):
 <ol>
 <li>Click a verse in Window 2 to load chapter in Window 3</li>
 <li>Review verses and check key verses to emphasize</li>
-<li>Click <b>Export</b> button</li>
+<li>Click <b>Export</b> on the selection bar at the bottom of Window 3</li>
 <li>Select <b>Reading Window (Window 3)</b></li>
 <li>Choose <b>Selected verses only</b></li>
 <li>Select <b>RTF (Rich Text Format)</b></li>
