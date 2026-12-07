@@ -1069,8 +1069,13 @@ class BibleSearch:
     
     def search_verses(self, query: str, enabled_translations: List[str] = None,
                      case_sensitive: bool = False, unique_verses: bool = False,
-                     abbreviate_results: bool = False, book_filter: List[str] = None) -> List[SearchResult]:
-        """Perform verse search based on query type."""
+                     abbreviate_results: bool = False, book_filter: List[str] = None,
+                     word_window: int = 0) -> List[SearchResult]:
+        """Perform verse search based on query type.
+
+        word_window: when more than 0, the words of the query must all fall
+        inside a stretch of that many words, which may run on into the next
+        verse or verses (see _search_window).  0 means the normal search."""
         if not enabled_translations:
             enabled_translations = [t.abbreviation for t in self.translations if t.enabled]
 
@@ -1086,6 +1091,10 @@ class BibleSearch:
 
             if search_type == "verse_reference":
                 results = self._search_verse_reference(cursor, query, enabled_translations, book_filter)
+            elif word_window and word_window > 0:
+                # Word window: the words may be spread over several verses
+                results = self._search_window(cursor, query, enabled_translations,
+                                              case_sensitive, book_filter, word_window)
             else:
                 results = self._search_words(cursor, query, enabled_translations, case_sensitive, book_filter)
 
@@ -1197,6 +1206,222 @@ class BibleSearch:
 
         return results
     
+    # ------------------------------------------------------------------
+    # Word window search
+    # ------------------------------------------------------------------
+    # A word "token" is a run of letters or digits, with an apostrophe
+    # allowed inside it (Lord's, Lord’s).
+    WINDOW_TOKEN = re.compile(r"\w+(?:['\u2019]\w+)*")
+
+    @staticmethod
+    def window_terms(query: str) -> List[str]:
+        """
+        Split a query into the terms a word window search looks for.
+
+        Words joined by spaces, AND or + are all wanted.  A "quoted phrase"
+        is one term whose words must stand together.  A ~N in the query is
+        dropped, because the window size takes its place.
+
+        Raises:
+            ValueError: with a message for the user, when the query uses
+            something a word window cannot do (OR, >, &, NOT or !).
+
+        Returns:
+            The list of terms, quoted phrases keeping their quotation marks.
+        """
+        query = query.replace("'", "\u2019")
+        # Look only at the parts outside quotation marks for operators
+        unquoted = re.sub(r'"[^"]*"', ' ', query)
+        if re.search(r'\bOR\b', unquoted):
+            raise ValueError("Word window finds words that are all close together, so OR is not used with it")
+        if '>' in unquoted:
+            raise ValueError("Word window does not use the > (in order) operator")
+        if '&' in unquoted:
+            raise ValueError("Word window does not use the & (word placeholder) operator")
+        if re.search(r'\bNOT\b', unquoted) or '!' in unquoted:
+            raise ValueError("Word window does not use NOT or !")
+        # + means AND; ~N is replaced by the window size
+        query = BibleSearch.normalize_plus_operator(query)
+        query = re.sub(r'\s~\d+\s', ' ', ' ' + query + ' ')
+        terms = []
+        for term in re.findall(r'"[^"]*"|[^\s]+', query):
+            term = term.strip('()')
+            if not term or term.upper() == 'AND':
+                continue
+            if term.startswith('"') and len(term.strip('"')) == 0:
+                continue
+            terms.append(term)
+        if len(terms) < 2:
+            raise ValueError("Word window needs at least two words to look for")
+        return terms
+
+    @staticmethod
+    def _window_word_regex(word: str, case_sensitive: bool, quoted: bool = True):
+        """
+        A compiled pattern tested against one whole word token.
+
+        A quoted word must be the whole word ("love" finds love, not
+        beloved), with wildcards allowed (* % ?).  An unquoted word may sit
+        inside a longer word (new finds renew), the same as the normal search.
+        """
+        word = word.replace("'", "\u2019")
+        pattern = '' if quoted else r"[\w'\u2019]*"
+        for ch in word:
+            if ch in '*%':
+                pattern += r"[\w'\u2019]*"
+            elif ch == '?':
+                pattern += r'\w'
+            else:
+                pattern += re.escape(ch)
+        if not quoted:
+            pattern += r"[\w'\u2019]*"
+        return re.compile(pattern, 0 if case_sensitive else re.IGNORECASE)
+
+    def _search_window(self, cursor, query: str, enabled_translations: List[str],
+                       case_sensitive: bool, book_filter: List[str], window: int) -> List[SearchResult]:
+        """
+        Find places where all the query words fall inside a stretch of
+        'window' words.  The stretch may run from one verse into the next,
+        and across a chapter break, but never into another book or another
+        translation.
+
+        Every verse that a found stretch touches is returned, in order, with
+        the found words in [ ] brackets.  Stretches that overlap share their
+        verses, so no verse is returned twice.
+        """
+        terms = self.window_terms(query)
+        # Each term is a list of word patterns (a quoted phrase has several)
+        term_words = []
+        for term in terms:
+            quoted = term.startswith('"')
+            words = term.strip('"').split()
+            term_words.append([self._window_word_regex(w, case_sensitive, quoted) for w in words])
+
+        self.last_window_matches = 0          # how many stretches were found, for the message
+        results = []
+
+        for translation in self.translations:
+            if translation.abbreviation not in enabled_translations:
+                continue
+
+            # Read every verse of the translation (or of the chosen books) in Bible order
+            sql = """
+            SELECT b.abbreviation, v.chapter, v.verse_number, vt.text, b.id
+            FROM books b
+            JOIN verses v ON b.id = v.book_id
+            JOIN verse_texts vt ON v.id = vt.verse_id
+            JOIN translations t ON vt.translation_id = t.id
+            WHERE t.abbreviation = ?
+            """
+            params = [translation.abbreviation]
+            if book_filter:
+                sql += " AND b.name IN (" + ','.join('?' for _ in book_filter) + ")"
+                params += list(book_filter)
+            sql += " ORDER BY b.order_index, v.chapter, v.verse_number"
+            try:
+                cursor.execute(sql, params)
+                rows = cursor.fetchall()
+            except sqlite3.Error as e:
+                print(f"Error in word window search for {translation.abbreviation}: {e}")
+                continue
+
+            # Work through one book at a time
+            start = 0
+            while start < len(rows):
+                end = start
+                while end < len(rows) and rows[end][4] == rows[start][4]:
+                    end += 1
+                results += self._window_in_book(translation.abbreviation, rows[start:end],
+                                                term_words, window)
+                start = end
+
+        return results
+
+    def _window_in_book(self, translation: str, rows, term_words, window: int) -> List[SearchResult]:
+        """Run the word window over the verses of one book (see _search_window)."""
+        # One long list of word tokens for the whole book:
+        # (verse index, start char, end char, word)
+        tokens = []
+        for vi, row in enumerate(rows):
+            for m in self.WINDOW_TOKEN.finditer(row[3]):
+                tokens.append((vi, m.start(), m.end(), m.group()))
+        if not tokens:
+            return []
+
+        # Where each term is found: (first token, last token, term number).
+        # Matching is done once per different word, which keeps this quick.
+        found = []
+        cache = {}
+        for t_no, pats in enumerate(term_words):
+            def hit(word, pat):
+                key = (id(pat), word)
+                if key not in cache:
+                    cache[key] = pat.fullmatch(word) is not None
+                return cache[key]
+            k = len(pats)
+            for i in range(len(tokens) - k + 1):
+                if all(hit(tokens[i + j][3], pats[j]) for j in range(k)):
+                    found.append((i, i + k - 1, t_no))
+        n_terms = len(term_words)
+        if len({f[2] for f in found}) < n_terms:
+            return []            # some word is not in this book at all
+        found.sort()
+
+        # Slide over the finds: each time every term is inside, check the
+        # stretch from the first find to the last is no wider than the window
+        counts = [0] * n_terms
+        covered = 0
+        left = 0
+        spans = []
+        for right in range(len(found)):
+            t = found[right][2]
+            if counts[t] == 0:
+                covered += 1
+            counts[t] += 1
+            while covered == n_terms:
+                first = found[left][0]
+                last = max(f[1] for f in found[left:right + 1])
+                if last - first + 1 <= window:
+                    spans.append((left, right))
+                t_left = found[left][2]
+                counts[t_left] -= 1
+                if counts[t_left] == 0:
+                    covered -= 1
+                left += 1
+        if not spans:
+            return []
+        # Count the places found: stretches that overlap count as one place
+        places, last_end = 0, -1
+        for left, right in sorted(spans, key=lambda sp: found[sp[0]][0]):
+            first = found[left][0]
+            if first > last_end:
+                places += 1
+            last_end = max(last_end, max(f[1] for f in found[left:right + 1]))
+        self.last_window_matches += places
+
+        # The verses each stretch touches, and the words to bracket in each
+        verses = set()
+        marks = {}                       # verse index -> set of (start char, end char)
+        for left, right in spans:
+            first = found[left][0]
+            last = max(f[1] for f in found[left:right + 1])
+            for ti in range(first, last + 1):
+                verses.add(tokens[ti][0])
+            for f in found[left:right + 1]:
+                for ti in range(f[0], f[1] + 1):
+                    marks.setdefault(tokens[ti][0], set()).add((tokens[ti][1], tokens[ti][2]))
+
+        out = []
+        for vi in sorted(verses):
+            text = rows[vi][3]
+            highlighted = text
+            # Put brackets in from the end so earlier positions stay right
+            for a, b in sorted(marks.get(vi, ()), reverse=True):
+                highlighted = highlighted[:a] + '[' + highlighted[a:b] + ']' + highlighted[b:]
+            out.append(SearchResult(translation=translation, book=rows[vi][0], chapter=rows[vi][1],
+                                    verse=rows[vi][2], text=text, highlighted_text=highlighted))
+        return out
+
     def _search_words(self, cursor, query: str, enabled_translations: List[str],
                      case_sensitive: bool, book_filter: List[str] = None) -> List[SearchResult]:
         """Search for words with wildcards and operators."""

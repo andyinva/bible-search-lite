@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel,
                              QVBoxLayout, QHBoxLayout, QSplitter, QFrame,
                              QScrollArea, QListWidget, QMessageBox, QProgressDialog)
 from PyQt6.QtCore import Qt, pyqtSignal, QSize, QThread, QObject, QEvent
-from PyQt6.QtGui import QFont, QColor, QPalette
+from PyQt6.QtGui import QFont, QColor, QPalette, QIntValidator
 
 # Version number
 VERSION = "1.1.6"
@@ -284,6 +284,7 @@ class BibleSearchProgram(QMainWindow):
         # Filter state
         self.last_search_term = ""
         self.last_search_params = {}
+        self.current_word_window = 0   # word window size of the last search (0 = off)
         self.filtered_words = None  # None means no filter, list means filter active
         self.available_word_variations = 0  # Count of available word variations for filter
 
@@ -1086,11 +1087,43 @@ class BibleSearchProgram(QMainWindow):
         self.abbreviate_results_cb = QCheckBox("Abbreviate Results")
         self.abbreviate_results_cb.setChecked(True)  # Default to checked
 
+        # Word window: when ticked, the search words only have to be within
+        # this many words of each other, and the stretch may run on into the
+        # next verse or verses.  The box beside it takes 1 to 99.
+        self.word_window_cb = QCheckBox("Word Window")
+        self.word_window_cb.setToolTip(
+            "Find all the search words within this many words of each other,\n"
+            "even when they run on into the next verse or verses.")
+        self.word_window_input = QLineEdit("10")
+        self.word_window_input.setValidator(QIntValidator(1, 99, self))   # digits only, 1 to 99
+        self.word_window_input.setMaxLength(2)
+        self.word_window_input.setFixedWidth(32)
+        self.word_window_input.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.word_window_input.setToolTip("Window size in words (1 to 99)")
+        self.word_window_input.setStyleSheet("background-color: white; color: black; border: 1px solid #999;")
+        # The number box is only usable while the check box is ticked
+        self.word_window_input.setEnabled(False)
+        self.word_window_cb.toggled.connect(self.word_window_input.setEnabled)
+
         layout.addWidget(self.case_sensitive_cb)
         layout.addWidget(self.unique_verse_cb)
         layout.addWidget(self.abbreviate_results_cb)
+        layout.addWidget(self.word_window_cb)
+        layout.addWidget(self.word_window_input)
         
         return controls_widget
+
+    def get_word_window(self):
+        """
+        The word window size to search with: 0 when the Word Window box is
+        not ticked (or the number box is empty), otherwise 1 to 99.
+        """
+        if not hasattr(self, 'word_window_cb') or not self.word_window_cb.isChecked():
+            return 0
+        text = self.word_window_input.text().strip()
+        if not text.isdigit():
+            return 0
+        return max(1, min(99, int(text)))
         
     def create_reading_controls(self):
         """Create controls for the reading window"""
@@ -3446,6 +3479,23 @@ class BibleSearchProgram(QMainWindow):
                 self.debug_print(f"⚠️  Unquoted wildcard detected: {term}")
                 return
 
+        # Word window: check the query can be used with it before searching
+        word_window = self.get_word_window()
+        if word_window and not is_reference:
+            if self.word_window_cb.isChecked() and not self.word_window_input.text().strip():
+                self.set_message("💡 Enter a word window size (1 to 99) in the box beside Word Window")
+                return
+            try:
+                self.search_controller.bible_search.window_terms(search_term)
+            except ValueError as e:
+                self.set_message(f"💡 {e}")
+                return
+        elif self.word_window_cb.isChecked() and not is_reference and not self.word_window_input.text().strip():
+            self.set_message("💡 Enter a word window size (1 to 99) in the box beside Word Window")
+            return
+        # A verse reference search never uses the window
+        self.current_word_window = 0 if is_reference else word_window
+
         # Record search start time and search query
         self.search_start_time = time.time()
         self.current_search_query = search_term
@@ -3477,6 +3527,7 @@ class BibleSearchProgram(QMainWindow):
             'case_sensitive': self.case_sensitive_cb.isChecked(),
             'unique_verses': self.unique_verse_cb.isChecked(),
             'abbreviate_results': self.abbreviate_results_cb.isChecked(),
+            'word_window': self.current_word_window,
             'translations': self.selected_translations,
             'book_filter': book_filter
         }
@@ -3543,7 +3594,8 @@ class BibleSearchProgram(QMainWindow):
                 unique_verses=unique_verses_setting,
                 abbreviate_results=abbreviate_setting,
                 translations=search_translations,
-                book_filter=book_filter
+                book_filter=book_filter,
+                word_window=self.current_word_window
             )
             self.debug_print(f"✅ search_controller.search() called successfully")
         except Exception as e:
@@ -4205,6 +4257,14 @@ class BibleSearchProgram(QMainWindow):
             else:
                 custom_message += f' | Books: {self.selected_book_filter}'
 
+        # Word window: say how wide it was and how many places were found
+        if getattr(self, 'current_word_window', 0):
+            places = getattr(getattr(self.search_controller.search_service, 'bible_search', None),
+                             'last_window_matches', None)
+            custom_message += f' | Word window: {self.current_word_window} words'
+            if places is not None:
+                custom_message += f', {places} place(s)'
+
         # Add total count
         custom_message += f' | Total: {total_results}'
 
@@ -4606,6 +4666,9 @@ class BibleSearchProgram(QMainWindow):
             <tr><td><b>Plus sign</b></td>
                 <td>new + spirit means new AND spirit</td>
                 <td>Search box</td></tr>
+            <tr><td><b>Word Window</b></td>
+                <td>Finds all your search words within a set number of words, even when they run on into the next verse or verses</td>
+                <td><b>Word Window</b> box and number, right of the search box</td></tr>
             <tr><td><b>Two pages in Window 1</b></td>
                 <td>Messages and Ask AI are kept apart; the text fills the window</td>
                 <td><b>Messages</b> and <b>Ask AI</b> buttons, Window 1 title bar</td></tr>
@@ -4780,6 +4843,42 @@ class BibleSearchProgram(QMainWindow):
         """)
 
         # ---- Tab 6: settings ----
+        add_tab("Word Window", """
+        <h2>Word Window</h2>
+        <p>A normal search only finds words that are in the same verse. <b>Word Window</b> lets the words be spread over two or more verses, as long as they are close together.</p>
+
+        <h3>How to use it</h3>
+        <ol>
+            <li>Tick <b>Word Window</b> (right of the search box)</li>
+            <li>Type the window size in the small box beside it: 1 to 99 words (it starts at 10)</li>
+            <li>Type your words, joined by spaces, AND or the plus sign, and click <b>Search</b></li>
+        </ol>
+
+        <h3>What is found</h3>
+        <p>Every place where all your words fall inside a stretch of that many words. The stretch may start in one verse and end in the next, or run across a chapter break, but it never runs into the next book or mixes two translations.</p>
+        <p>Every verse the stretch touches is shown, in order, with your words highlighted. If one place spreads over three verses, all three are shown. Places that overlap share their verses, so no verse is shown twice.</p>
+        <p>The message line shows the window size and how many places were found, for example <i>Word window: 15 words, 8 place(s)</i>.</p>
+
+        <h3>Examples</h3>
+        <table border="1" cellpadding="6" cellspacing="0">
+            <tr><th>Search</th><th>Window</th><th>Finds</th></tr>
+            <tr><td>new + spirit</td><td>15</td><td>new and spirit within 15 words, as in Ezk 11:19 and Ezk 36:26</td></tr>
+            <tr><td>"living water" + thirst</td><td>40</td><td>the phrase living water and the word thirst within 40 words: John 4:11 to 4:13</td></tr>
+            <tr><td>"bless*" AND fertile</td><td>30</td><td>bless, blessed, blessing ... within 30 words of fertile</td></tr>
+        </table>
+
+        <h3>Good to know</h3>
+        <ul>
+            <li>The window counts every word from the first search word to the last, both included. A window of 2 means the words stand side by side</li>
+            <li>Words are matched the same way as in a normal search: new without quotation marks also finds renew, while "new" in quotation marks finds only the whole word</li>
+            <li>Words in quotation marks stay together as a phrase, and wildcards (* and ?) work inside quotation marks as usual</li>
+            <li>OR, NOT, ! , &gt; and &amp; are not used with Word Window. If your search has one, the message line says so</li>
+            <li>A ~N in the search is ignored; the window size takes its place</li>
+            <li>Verse references (Ezk 7:15 - 20, Dan 11:*) are not affected</li>
+            <li>Untick the box to go back to the normal search</li>
+        </ul>
+        """)
+
         add_tab("Settings", """
         <h2>New Settings</h2>
         <p>Click the gear button in the Window 1 title bar.</p>
@@ -7015,6 +7114,10 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
                     self.unique_verse_cb.setChecked(checkboxes.get('unique_verse', False))
                 if hasattr(self, 'abbreviate_results_cb'):
                     self.abbreviate_results_cb.setChecked(checkboxes.get('abbreviate_results', False))
+                if hasattr(self, 'word_window_cb'):
+                    # The size first, so it is there when the box is ticked
+                    self.word_window_input.setText(str(checkboxes.get('word_window_size', 10)))
+                    self.word_window_cb.setChecked(checkboxes.get('word_window', False))
                 self.debug_print(f"✓ Restored checkbox states: case_sensitive={checkboxes.get('case_sensitive', False)}, unique_verse={checkboxes.get('unique_verse', False)}, abbreviate={checkboxes.get('abbreviate_results', False)}")
 
             # Restore selected translations
@@ -7115,7 +7218,9 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
             'checkboxes': {
                 'case_sensitive': self.case_sensitive_cb.isChecked(),
                 'unique_verse': self.unique_verse_cb.isChecked(),
-                'abbreviate_results': self.abbreviate_results_cb.isChecked()
+                'abbreviate_results': self.abbreviate_results_cb.isChecked(),
+                'word_window': self.word_window_cb.isChecked(),
+                'word_window_size': int(self.word_window_input.text()) if self.word_window_input.text().isdigit() else 10
             },
             'font_settings': {
                 'title_font_size': self.title_font_size,

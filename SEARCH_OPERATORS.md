@@ -202,6 +202,19 @@ Break complex queries into multiple simpler searches:
 1. First search: `"bless*" > fertile`
 2. Then search within results: `fertile ~4 increase`
 
+## Word Window (check box)
+
+Tick **Word Window** (right of the search box) and type a size from 1 to 99 in the box beside it. All the search words must then fall inside a stretch of that many words, and the stretch may run on into the next verse or verses (within the same book and translation). Every verse the stretch touches is shown.
+
+**Examples:**
+- `new + spirit` with a window of 15 → new and spirit within 15 words
+- `"living water" + thirst` with a window of 40 → John 4:11 to 4:13
+
+**Notes:**
+- The window counts from the first search word to the last, both included (2 = side by side)
+- Words are matched as in a normal search; quoted words and phrases must match whole words
+- OR, NOT, !, `>` and `&` are not used with Word Window; a `~N` is replaced by the window size
+
 ## Quick Reference Table
 
 | Operator | Purpose | Example | Key Point |

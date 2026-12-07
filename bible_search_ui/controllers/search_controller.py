@@ -100,7 +100,8 @@ class SearchController(QObject):
         
     def search(self, search_term: str, case_sensitive: bool = False,
                unique_verses: bool = False, abbreviate_results: bool = False,
-               translations: Optional[List[str]] = None, book_filter: Optional[List[str]] = None):
+               translations: Optional[List[str]] = None, book_filter: Optional[List[str]] = None,
+               word_window: int = 0):
         """
         Execute a Bible search with specified parameters.
 
@@ -140,6 +141,8 @@ class SearchController(QObject):
         settings.abbreviate_results = abbreviate_results
         settings.enabled_translations = translations or ['KJV']
         settings.book_filter = book_filter or []
+        # Word window: 0 = off, otherwise the words may spread over this many words
+        settings.word_window = word_window or 0
 
         # Start search (will emit signals when complete)
         self.search_service.search(search_term, settings)

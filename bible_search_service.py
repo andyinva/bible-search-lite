@@ -21,6 +21,7 @@ class SearchSettings:
         self.abbreviate_results = False
         self.enabled_translations = ["KJV"]
         self.book_filter = []  # List of book names to filter by (empty = all books)
+        self.word_window = 0   # Word window size (0 = off): words may span several verses
 
 
 class SearchWorker(QThread):
@@ -56,7 +57,8 @@ class SearchWorker(QThread):
                 case_sensitive=self.settings.case_sensitive,
                 unique_verses=self.settings.unique_verses,
                 abbreviate_results=self.settings.abbreviate_results,
-                book_filter=self.settings.book_filter
+                book_filter=self.settings.book_filter,
+                word_window=getattr(self.settings, 'word_window', 0)
             )
 
             search_time = time.time() - start_time
@@ -296,4 +298,4 @@ class SearchIntegrationExample:
     
     def on_search_progress(self, message):
         """Handle search progress updates"""
-        print(f"Search progress: {message}")
+        print(f"Search progress: {message}")
