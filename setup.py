@@ -33,10 +33,17 @@ import json
 # Configuration
 GITHUB_USER = "andyinva"
 GITHUB_REPO = "bible-search-lite"
-RELEASE_VERSION = "v1.1.6"  # Update this to match your release tag
+RELEASE_VERSION = "v1.1.7"  # Update this to match your release tag
+
+# The Bible database (bible_data.sql.gz and checksums.txt) is attached to
+# the release that last changed it, which need not be the newest one: the
+# program files come from RELEASE_VERSION, the database from
+# DATABASE_RELEASE.  Change this only when a release carries a new
+# database export.  (v1.1.7 changed the program only, Dec 2026.)
+DATABASE_RELEASE = "v1.1.6"
 
 # GitHub URLs
-RELEASE_BASE_URL = f"https://github.com/{GITHUB_USER}/{GITHUB_REPO}/releases/download/{RELEASE_VERSION}"
+RELEASE_BASE_URL = f"https://github.com/{GITHUB_USER}/{GITHUB_REPO}/releases/download/{DATABASE_RELEASE}"
 # Program files are taken from the SAME release tag as the database, not
 # from the main branch. The main branch holds work in progress; a release
 # tag is a fixed, tested snapshot. So everyone who installs a given release
@@ -248,7 +255,7 @@ def setup_database():
 
     if not download_file(checksums_url, checksums_path, "checksums.txt"):
         print("\n❌ Failed to download checksums file")
-        print(f"   Make sure release {RELEASE_VERSION} exists with checksums.txt")
+        print(f"   Make sure release {DATABASE_RELEASE} exists with checksums.txt")
         sys.exit(1)
 
     # Read expected checksum
@@ -272,7 +279,7 @@ def setup_database():
 
     if not download_file(db_url, db_compressed_path, "Bible database (compressed)"):
         print("\n❌ Failed to download database")
-        print(f"   Make sure release {RELEASE_VERSION} has bible_data.sql.gz uploaded")
+        print(f"   Make sure release {DATABASE_RELEASE} has bible_data.sql.gz uploaded")
         sys.exit(1)
 
     # Verify checksum
@@ -382,6 +389,9 @@ def download_application_files():
         'export_dialog.py',
         'translation_compare.py',   # Compare search (translation differences)
         'verse_evaluator.py',       # Eval button (AI evaluation of results)
+        'desktop_icon.py',          # Settings > Create Desktop Icon
+        'bible_search_lite.png',    # the desktop icon's picture (Linux)
+        'bible_search_lite.ico',    # the desktop icon's picture (Windows)
         'VERSION.txt',
         'run_bible_search.sh',
         'README.md',
@@ -726,7 +736,7 @@ def main():
 
     print(f"All pre-installation checks passed! ✅\n")
     print(f"This installer will:")
-    print(f"  • Download Bible database from GitHub Release {RELEASE_VERSION}")
+    print(f"  • Download Bible database from GitHub Release {DATABASE_RELEASE}")
     print(f"  • Set up SQLite database with all translations")
     print(f"  • Download application files")
     print(f"  • Install Python dependencies")

@@ -11,7 +11,107 @@ from PyQt6.QtCore import Qt, pyqtSignal, QSize, QThread, QObject, QEvent
 from PyQt6.QtGui import QFont, QColor, QPalette, QIntValidator
 
 # Version number
-VERSION = "1.1.6"
+VERSION = "1.1.7"
+
+
+# --------------------------------------------------------------------------
+# Finishing a partial update (Dec 2026, v1.1.7)
+# --------------------------------------------------------------------------
+# The updater in v1.1.6 and earlier replaced only this one file.  This
+# version needs newer copies of the files it imports, so after such an
+# update it could not start.  The tell-tale sign is VERSION.txt: every
+# full install and full update writes it, the old updater did not.  When
+# VERSION.txt names a different version from the VERSION above, this file
+# arrived alone, so the rest of the release is fetched now, before
+# anything else is imported, and the program starts again.
+#
+# Only the Python standard library is used here, because the other
+# program files cannot be trusted until the repair is done.
+
+def _finish_partial_update():
+    """
+    If VERSION.txt shows this file was updated on its own, download the
+    other program files of this release (listed in the release's
+    update_files.txt), back up the old ones, and restart the program.
+
+    Does nothing when the versions agree, when VERSION.txt is missing
+    (a development folder), or after one repair attempt.  A failed
+    download leaves every file as it was.
+    """
+    import re
+    import time
+    import shutil
+
+    if os.environ.get("BSL_REPAIR_DONE"):
+        return                                   # one attempt only
+    here = os.path.dirname(os.path.abspath(__file__))
+    version_file = os.path.join(here, "VERSION.txt")
+    try:
+        with open(version_file, encoding="utf-8") as handle:
+            installed = handle.read().strip().lstrip("vV")
+    except OSError:
+        return                                   # no VERSION.txt: leave alone
+    if not installed or installed == VERSION:
+        return
+
+    tag = "v" + VERSION
+    base = f"https://raw.githubusercontent.com/andyinva/bible-search-lite/{tag}/"
+    print(f"Bible Search Lite {VERSION}: the other program files are still "
+          f"from {installed}. Fetching them from release {tag}...")
+
+    def fetch(rel_path):
+        request = urllib.request.Request(base + rel_path,
+                                         headers={"User-Agent": "BibleSearchLite"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.read()
+
+    try:
+        listing = fetch("update_files.txt").decode("utf-8")
+        files = [line.strip() for line in listing.splitlines()
+                 if line.strip() and not line.strip().startswith("#")]
+        downloads = {}
+        for rel_path in files:
+            # Only plain relative paths inside the program folder
+            if not re.fullmatch(r"[A-Za-z0-9_./-]+", rel_path) or ".." in rel_path:
+                raise ValueError(f"unexpected file name in update_files.txt: {rel_path}")
+            if rel_path == "bible_search_lite.py":
+                continue                         # this file is already new
+            data = fetch(rel_path)
+            if rel_path.endswith(".py"):
+                compile(data, rel_path, "exec")  # must be readable Python
+            downloads[rel_path] = data
+    except Exception as error:                   # nothing has been changed yet
+        print(f"Could not fetch the rest of release {tag} ({error}).\n"
+              f"Please use File > Check for Updates, or reinstall with setup.py.")
+        return
+
+    # Everything arrived: keep the old files, then put the new ones in place
+    backup = os.path.join(here, "update_backup",
+                          "partial_update_" + time.strftime("%Y%m%d_%H%M%S"))
+    for rel_path, data in downloads.items():
+        target = os.path.join(here, rel_path)
+        if os.path.exists(target):
+            os.makedirs(os.path.dirname(os.path.join(backup, rel_path)), exist_ok=True)
+            shutil.copy2(target, os.path.join(backup, rel_path))
+        os.makedirs(os.path.dirname(target) or here, exist_ok=True)
+        with open(target, "wb") as handle:
+            handle.write(data)
+    print(f"Updated {len(downloads)} files (old copies in {backup}). Restarting...")
+
+    os.environ["BSL_REPAIR_DONE"] = "1"
+    command = [sys.executable, os.path.abspath(__file__)] + sys.argv[1:]
+    if os.name == "nt":
+        # On Windows os.execv does not quote arguments, so a folder such
+        # as "C:\\Users\\Andrew Hopkins" would break it: start a fresh
+        # copy of the program instead, and end this one.
+        import subprocess
+        subprocess.Popen(command, cwd=here)
+        sys.exit(0)
+    os.execv(sys.executable, command)
+
+
+if __name__ == "__main__":
+    _finish_partial_update()
 
 # Import custom UI components, config, and controllers from refactored modules
 from bible_search_ui.ui.widgets import VerseItemWidget, VerseListWidget, SectionWidget
@@ -6500,6 +6600,7 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
         "bible_search_lite.py", "bible_search.py", "bible_search_service.py",
         "subject_manager.py", "subject_verse_manager.py", "subject_comment_manager.py",
         "export_dialog.py", "translation_compare.py", "verse_evaluator.py",
+        "desktop_icon.py", "bible_search_lite.png", "bible_search_lite.ico",
         "VERSION.txt", "SEARCH_OPERATORS.md",
         "bible_search_ui/__init__.py", "bible_search_ui/ui/__init__.py",
         "bible_search_ui/ui/widgets.py", "bible_search_ui/ui/dialogs.py",
