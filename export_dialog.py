@@ -29,6 +29,8 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
+
+import verse_format
 from PyQt6.QtGui import QTextDocument
 
 
@@ -270,6 +272,31 @@ class ExportDialog(QDialog):
         """Reset export path to default downloads folder"""
         self.path_edit.setText(self.downloads_folder)
 
+    def verse_from_widget(self, widget):
+        """One verse of a window, ready for export: its reference, text and parts."""
+        return {
+            # Honor the Settings toggle for the 3-letter translation code
+            'reference': widget.get_verse_reference(
+                getattr(self.parent_app, 'include_translation_code', True)),
+            # Plain verse text (search highlight markers removed)
+            'text': widget.get_clean_text(),
+            'comment': None,
+            # The parts, so a run of verses can become one paragraph
+            'translation': widget.translation,
+            'book': widget.book_abbrev,
+            'chapter': widget.chapter,
+            'verse': widget.verse_number,
+        }
+
+    def no_blank_lines(self):
+        """True when the Settings say: no blank lines between verses or paragraphs."""
+        return getattr(self.parent_app, 'remove_blank_lines', False)
+
+    def layout_settings(self):
+        """(include translation code, paragraph format) from the Settings window."""
+        return (getattr(self.parent_app, 'include_translation_code', True),
+                getattr(self.parent_app, 'paragraph_format', False))
+
     def get_verses_to_export(self):
         """Get verses based on selected source and selection option"""
         verses = []
@@ -283,26 +310,10 @@ class ExportDialog(QDialog):
                 for verse_id in verse_ids:
                     if verse_id in self.parent_app.verse_lists['search'].verse_items:
                         _, widget = self.parent_app.verse_lists['search'].verse_items[verse_id]
-                        verses.append({
-                            # Honor the Settings toggle for the 3-letter
-                            # translation code in the reference
-                            'reference': widget.get_verse_reference(
-                                getattr(self.parent_app, 'include_translation_code', True)),
-                            # Plain verse text (search highlight markers removed)
-                            'text': widget.get_clean_text(),
-                            'comment': None
-                        })
+                        verses.append(self.verse_from_widget(widget))
             else:  # All verses
                 for verse_id, (_, widget) in self.parent_app.verse_lists['search'].verse_items.items():
-                    verses.append({
-                        # Honor the Settings toggle for the 3-letter
-                        # translation code in the reference
-                        'reference': widget.get_verse_reference(
-                            getattr(self.parent_app, 'include_translation_code', True)),
-                        # Plain verse text (search highlight markers removed)
-                        'text': widget.get_clean_text(),
-                        'comment': None
-                    })
+                    verses.append(self.verse_from_widget(widget))
 
         elif self.radio_reading.isChecked():
             source_name = "Reading Window"
@@ -311,26 +322,10 @@ class ExportDialog(QDialog):
                 for verse_id in verse_ids:
                     if verse_id in self.parent_app.verse_lists['reading'].verse_items:
                         _, widget = self.parent_app.verse_lists['reading'].verse_items[verse_id]
-                        verses.append({
-                            # Honor the Settings toggle for the 3-letter
-                            # translation code in the reference
-                            'reference': widget.get_verse_reference(
-                                getattr(self.parent_app, 'include_translation_code', True)),
-                            # Plain verse text (search highlight markers removed)
-                            'text': widget.get_clean_text(),
-                            'comment': None
-                        })
+                        verses.append(self.verse_from_widget(widget))
             else:  # All verses
                 for verse_id, (_, widget) in self.parent_app.verse_lists['reading'].verse_items.items():
-                    verses.append({
-                        # Honor the Settings toggle for the 3-letter
-                        # translation code in the reference
-                        'reference': widget.get_verse_reference(
-                            getattr(self.parent_app, 'include_translation_code', True)),
-                        # Plain verse text (search highlight markers removed)
-                        'text': widget.get_clean_text(),
-                        'comment': None
-                    })
+                    verses.append(self.verse_from_widget(widget))
 
         elif self.radio_subject.isChecked():
             source_name = "Subject Verses"
@@ -504,10 +499,16 @@ class ExportDialog(QDialog):
                             if row[4]:
                                 comment = row[4]
 
+                    book, chapter, verse_num = self.parse_verse_reference(row[1])
                     verses.append({
                         'reference': reference,
                         'text': text,
-                        'comment': comment
+                        'comment': comment,
+                        # The parts, so a run of verses can become one paragraph
+                        'translation': row[3],
+                        'book': book if chapter else None,
+                        'chapter': chapter or None,
+                        'verse': verse_num or None,
                     })
 
         except Exception as e:
@@ -548,14 +549,25 @@ class ExportDialog(QDialog):
                     'Text': f'Exported: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}',
                     'Comment': ''
                 })
-                writer.writerow({'Reference': '', 'Text': '', 'Comment': ''})  # Blank line
+                if not self.no_blank_lines():
+                    writer.writerow({'Reference': '', 'Text': '', 'Comment': ''})  # Blank line
 
-                for verse in verses:
-                    writer.writerow({
-                        'Reference': verse['reference'],
-                        'Text': verse['text'],
-                        'Comment': verse.get('comment', '') or ''
-                    })
+                include_code, paragraph = self.layout_settings()
+                if paragraph:
+                    # One row per run of verses: "KJV Gen 3:1-3", "Now the ... 2 And ..."
+                    for block in verse_format.blocks(verses, include_code, True):
+                        writer.writerow({
+                            'Reference': block['range'],
+                            'Text': verse_format.body_text(block),
+                            'Comment': ' | '.join(f'{r}: {c}' for r, c in block['comments'])
+                        })
+                else:
+                    for verse in verses:
+                        writer.writerow({
+                            'Reference': verse['reference'],
+                            'Text': verse['text'],
+                            'Comment': verse.get('comment', '') or ''
+                        })
 
             return True
         except Exception as e:
@@ -577,8 +589,26 @@ class ExportDialog(QDialog):
             rtf_content.append(f'Exported: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}')
             rtf_content.append(r'\par\par')
 
-            # Verses
-            for verse in verses:
+            include_code, paragraph = self.layout_settings()
+            if paragraph:
+                # One paragraph per run: the first reference and the later
+                # verse numbers in bold, the text running on after them
+                for block in verse_format.blocks(verses, include_code, True):
+                    rtf_content.append(r'\b ' + self.escape_rtf(block['reference']) + r'\b0 ')
+                    for number, text in block['parts']:
+                        if number:
+                            rtf_content.append(r' \b ' + number + r'\b0 ')
+                        rtf_content.append(self.escape_rtf(text))
+                    rtf_content.append(r'\par')
+                    for ref, comment in block['comments']:
+                        rtf_content.append(r'\i Comment (' + self.escape_rtf(ref) + '): ')
+                        rtf_content.append(self.escape_rtf(comment))
+                        rtf_content.append(r'\i0\par')
+                    if not self.no_blank_lines():
+                        rtf_content.append(r'\par')  # Blank line between paragraphs
+
+            # Verses (list format: one verse per entry)
+            for verse in ([] if paragraph else verses):
                 # Reference (bold)
                 rtf_content.append(r'\b ')
                 rtf_content.append(self.escape_rtf(verse['reference']))
@@ -594,7 +624,8 @@ class ExportDialog(QDialog):
                     rtf_content.append(self.escape_rtf(verse['comment']))
                     rtf_content.append(r'\i0\par')
 
-                rtf_content.append(r'\par')  # Blank line between verses
+                if not self.no_blank_lines():
+                    rtf_content.append(r'\par')  # Blank line between verses
 
             rtf_content.append(r'}')
 
@@ -668,14 +699,35 @@ class ExportDialog(QDialog):
         html_parts.append(f'<p>Exported: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</p>')
         html_parts.append('<hr>')
 
-        for verse in verses:
-            html_parts.append(f'<p><b>{verse["reference"]}</b><br>')
+        include_code, paragraph = self.layout_settings()
+        if paragraph:
+            # One paragraph per run: the first reference and the later verse
+            # numbers in bold, the text running on after them
+            from html import escape
+            for block in verse_format.blocks(verses, include_code, True):
+                pieces = [f'<b>{escape(block["reference"])}</b>']
+                for number, text in block['parts']:
+                    if number:
+                        pieces.append(f'<b>{number}</b>')
+                    pieces.append(escape(text))
+                p_tag = '<p style="margin-top:0; margin-bottom:0">' if self.no_blank_lines() else '<p>'
+                html_parts.append(p_tag + ' '.join(pieces) + '</p>')
+                for ref, comment in block['comments']:
+                    html_parts.append(f'{p_tag}<i>Comment ({escape(ref)}): {escape(comment)}</i></p>')
+
+        # With "Remove blank lines" ticked the verses follow one another with
+        # no space between them (no gap after each paragraph, no <br>)
+        tight = self.no_blank_lines()
+        p_open = '<p style="margin-top:0; margin-bottom:0">' if tight else '<p>'
+        for verse in ([] if paragraph else verses):     # list format: one verse per entry
+            html_parts.append(f'{p_open}<b>{verse["reference"]}</b><br>')
             html_parts.append(f'{verse["text"]}</p>')
 
             if verse.get('comment'):
-                html_parts.append(f'<p><i>Comment: {verse["comment"]}</i></p>')
+                html_parts.append(f'{p_open}<i>Comment: {verse["comment"]}</i></p>')
 
-            html_parts.append('<br>')
+            if not tight:
+                html_parts.append('<br>')
 
         html_parts.append('</body></html>')
 

@@ -389,6 +389,7 @@ def download_application_files():
         'export_dialog.py',
         'translation_compare.py',   # Compare search (translation differences)
         'verse_evaluator.py',       # Eval button (AI evaluation of results)
+        'verse_format.py',          # list or paragraph layout for copy, export and print
         'desktop_icon.py',          # Settings > Create Desktop Icon
         'bible_search_lite.png',    # the desktop icon's picture (Linux)
         'bible_search_lite.ico',    # the desktop icon's picture (Windows)

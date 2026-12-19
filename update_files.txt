@@ -12,6 +12,7 @@ subject_comment_manager.py
 export_dialog.py
 translation_compare.py
 verse_evaluator.py
+verse_format.py
 desktop_icon.py
 bible_search_lite.png
 bible_search_lite.ico
