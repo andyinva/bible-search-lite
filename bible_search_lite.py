@@ -1142,6 +1142,15 @@ class BibleSearchProgram(QMainWindow):
         # Toggled from the Settings dialog and saved in the config file.
         self.include_translation_code = True
 
+        # Paragraph format for copied/exported/printed verses: a run of verses
+        # in a row becomes one paragraph, with only the verse number before
+        # each verse after the first (see verse_format.py). Off = one verse per line.
+        self.paragraph_format = False
+
+        # List format without blank lines: when True, copied/exported/printed
+        # verses in list format follow one another with no blank line between.
+        self.remove_blank_lines = False
+
         # Search history (will be loaded from config)
         self.search_history = []
 
@@ -1292,6 +1301,41 @@ class BibleSearchProgram(QMainWindow):
         self.create_subject_btn.setEnabled(False)  # Start disabled until field is focused
         self.create_subject_btn.setStyleSheet(self.get_button_style(active=False))
         layout.addWidget(self.create_subject_btn)
+
+        # Version drop-down: the Bible version shown in the Reading window.
+        # Choosing another version shows the same passage in that version.
+        self.reading_version_combo = QComboBox()
+        self.reading_version_combo.setToolTip("The Bible version shown in the Reading window. "
+                                              "Choose another to read the same passage in it.")
+        self.reading_version_combo.setMinimumWidth(230)
+        self.reading_version_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.reading_version_combo.setStyleSheet("""
+            QComboBox {
+                background-color: white;
+                color: black;
+                border: 1px solid #999;
+                padding: 4px 8px;
+                border-radius: 2px;
+            }
+            QComboBox QAbstractItemView {
+                background-color: white;
+                color: black;
+                selection-background-color: #0078d4;
+                selection-color: white;
+            }
+        """)
+        # activated fires only when the user picks an entry, not when the code sets it
+        self.reading_version_combo.activated.connect(self.on_reading_version_chosen)
+        layout.addWidget(self.reading_version_combo)
+
+        # Hold: keep the Reading window in the chosen version, whatever version
+        # the verse clicked in the Search Results is in
+        self.reading_hold_cb = QCheckBox("Hold")
+        self.reading_hold_cb.setToolTip("Keep the Reading window in this version, whatever version "
+                                        "the verse you click in the Search Results is in")
+        self.reading_hold_cb.toggled.connect(self.on_reading_hold_toggled)
+        layout.addWidget(self.reading_hold_cb)
+        self.reading_hold_translation = None    # the version held (abbreviation), when Hold is ticked
 
         # Timer to delay Create button state check (wait for user to finish typing)
         from PyQt6.QtCore import QTimer
@@ -1740,6 +1784,8 @@ class BibleSearchProgram(QMainWindow):
         # Clear translation label in Reading Window
         if hasattr(self, 'reading_section') and hasattr(self.reading_section, 'translation_label') and self.reading_section.translation_label:
             self.reading_section.translation_label.setText("")
+        self.set_reading_version_box("")
+        self._reading_current = None
 
         # Clear the cross-references dropdown
         self.cross_references_combo.clear()
@@ -1882,6 +1928,31 @@ class BibleSearchProgram(QMainWindow):
             lambda state: self.set_include_translation_code(state == 2))
         layout.addWidget(translation_code_checkbox)
 
+        # Toggle for paragraph format: a run of verses in a row (same book and
+        # chapter) is copied/exported/printed as one paragraph.
+        # Unchecked -> one verse per line, each with its full reference (list)
+        # Checked   -> "KJV Gen 3:1 Now the serpent ... 2 And the woman ..."
+        paragraph_checkbox = QCheckBox("Paragraph format: a run of verses as one paragraph, "
+                                       "with only the verse number after the first reference")
+        paragraph_checkbox.setChecked(self.paragraph_format)
+        paragraph_checkbox.setToolTip("Checked: Gen 3:1 Now the serpent ... 2 And the woman ... 3 But of the fruit ...\n"
+                                      "Unchecked: one verse per line, each with its full reference")
+        paragraph_checkbox.stateChanged.connect(
+            lambda state: self.set_paragraph_format(state == 2))
+        layout.addWidget(paragraph_checkbox)
+
+        # Toggle for blank lines between verses in list format
+        # Unchecked -> as before (a blank line between verses in exports,
+        #              and gaps between verses when pasted into a word processor)
+        # Checked   -> the verses follow one another with no blank line
+        blank_lines_checkbox = QCheckBox("Remove blank lines between verses and paragraphs")
+        blank_lines_checkbox.setChecked(self.remove_blank_lines)
+        blank_lines_checkbox.setToolTip("Checked: each verse starts on the next line, with no blank line\n"
+                                        "between verses (or paragraphs), when copying, exporting or printing")
+        blank_lines_checkbox.stateChanged.connect(
+            lambda state: self.set_remove_blank_lines(state == 2))
+        layout.addWidget(blank_lines_checkbox)
+
         # How many verses the Search Results window loads at a time
         from PyQt6.QtWidgets import QComboBox as _QComboBox, QHBoxLayout as _QHBoxLayout
         batch_row = _QHBoxLayout()
@@ -1999,6 +2070,33 @@ class BibleSearchProgram(QMainWindow):
         state_text = "included" if include else "left off"
         self.set_message(f"Translation code will be {state_text} when copying/exporting")
         self.debug_print(f"⚙️  Include translation code: {include}")
+
+    def set_paragraph_format(self, on):
+        """
+        Turn paragraph format for copied/exported/printed verses on or off
+        (Settings dialog checkbox).
+
+        Args:
+            on (bool): True for paragraph format, False for one verse per line
+        """
+        self.paragraph_format = on
+        self.set_message("Copied/exported verses will be in " +
+                         ("paragraph format (verse numbers only after the first reference)" if on
+                          else "list format (one verse per line)"))
+        self.debug_print(f"⚙️  Paragraph format: {on}")
+
+    def set_remove_blank_lines(self, on):
+        """
+        Turn blank lines between verses (list format) off or on for copying,
+        exporting and printing (Settings dialog checkbox).
+
+        Args:
+            on (bool): True to leave out the blank lines
+        """
+        self.remove_blank_lines = on
+        self.set_message("List format verses will be " +
+                         ("one under another, with no blank lines" if on else "separated by blank lines as before"))
+        self.debug_print(f"⚙️  Remove blank lines: {on}")
 
     def toggle_subject_features(self, show):
         """Toggle visibility of Windows 4 & 5"""
@@ -3709,6 +3807,64 @@ class BibleSearchProgram(QMainWindow):
         self.debug_print(f"{'='*60}\n")
 
 
+    def populate_reading_versions(self):
+        """Fill the Reading window's version drop-down with every translation, once."""
+        if not hasattr(self, 'reading_version_combo') or self.reading_version_combo.count():
+            return
+        try:
+            translations = self.search_controller.bible_search.translations
+        except AttributeError:
+            return
+        self.reading_version_combo.blockSignals(True)
+        for trans in translations:
+            self.reading_version_combo.addItem(f"{trans.abbreviation}: {trans.full_name}", trans.abbreviation)
+        self.reading_version_combo.setCurrentIndex(-1)
+        self.reading_version_combo.blockSignals(False)
+
+    def set_reading_version_box(self, translation_abbrev):
+        """Show the version in the Reading window's drop-down (empty clears it)."""
+        if not hasattr(self, 'reading_version_combo'):
+            return
+        self.populate_reading_versions()
+        self.reading_version_combo.blockSignals(True)
+        index = self.reading_version_combo.findData(translation_abbrev) if translation_abbrev else -1
+        self.reading_version_combo.setCurrentIndex(index)
+        self.reading_version_combo.blockSignals(False)
+
+    def reading_translation_for(self, clicked_translation):
+        """The version to show in the Reading window: the held one when Hold is ticked."""
+        if hasattr(self, 'reading_hold_cb') and self.reading_hold_cb.isChecked() and self.reading_hold_translation:
+            return self.reading_hold_translation
+        return clicked_translation
+
+    def on_reading_hold_toggled(self, checked):
+        """Hold the version now shown (or the one chosen in the drop-down)."""
+        self.reading_hold_translation = self.reading_version_combo.currentData() if checked else None
+        if checked and not self.reading_hold_translation:
+            self.set_message("💡 Choose a version in the drop-down beside Create to hold")
+        elif checked:
+            self.set_message(f"📌 Reading window held in {self.reading_version_combo.currentText()}")
+
+    def on_reading_version_chosen(self, index):
+        """Show the passage now in the Reading window in the version just chosen."""
+        abbrev = self.reading_version_combo.itemData(index)
+        if not abbrev:
+            return
+        if self.reading_hold_cb.isChecked():
+            self.reading_hold_translation = abbrev
+        current = getattr(self, '_reading_current', None)
+        if not current:
+            return                      # nothing shown yet: the choice is used for the next verse
+        _old, book, chapter, first_verse, focus = current
+        self._reading_focus = focus
+        self.search_controller.load_context(
+            translation=abbrev,
+            book=book,
+            chapter=chapter,
+            start_verse=first_verse,
+            num_verses=50 + max(0, (focus[2] - first_verse) if focus and focus[1] == chapter else 0)
+        )
+
     def load_context_verses(self, center_verse_id):
         """Load context verses around a selected verse - delegates to SearchController"""
         # Get the verse widget from search results to extract its info
@@ -3734,20 +3890,30 @@ class BibleSearchProgram(QMainWindow):
         item.setBackground(QBrush(QColor(214, 233, 255)))  # #D6E9FF blue tint
         self.debug_print(f"🔵 Highlighted clicked verse in Window 2: {center_verse_id}")
 
-        translation = clicked_verse.translation
+        translation = self.reading_translation_for(clicked_verse.translation)
         book = clicked_verse.book_abbrev
         chapter = clicked_verse.chapter
         start_verse = clicked_verse.verse_number
 
         self.debug_print(f"Loading context for {translation} {book} {chapter}:{start_verse}")
 
-        # Delegate to search controller
+        # Show the two verses before the clicked one as well, so it is read in
+        # its setting. The clicked verse is still the one highlighted (see
+        # on_context_verses_ready). At the start of a chapter it starts at verse 1.
+        self._reading_focus = (book, chapter, start_verse)
+        # A new verse from the Search Results starts a fresh trail of
+        # cross-references, so Go Back only appears after a reference is chosen
+        self._reading_from_search = True
+        READING_VERSES_BEFORE = 2
+        first_shown = max(1, start_verse - READING_VERSES_BEFORE)
+
+        # Delegate to search controller (2 extra verses keep 50 after the start)
         self.search_controller.load_context(
             translation=translation,
             book=book,
             chapter=chapter,
-            start_verse=start_verse,
-            num_verses=50
+            start_verse=first_shown,
+            num_verses=50 + (start_verse - first_shown)
         )
 
     def extract_highlight_terms(self, search_query):
@@ -4397,11 +4563,27 @@ class BibleSearchProgram(QMainWindow):
         """Handle context verses for reading window"""
         self.debug_print(f"Received {len(verses)} context verses for reading window")
 
+        # Which verse was clicked: the reading window may start a couple of
+        # verses before it (see load_context_verses), so find it in the list
+        focus = getattr(self, '_reading_focus', None)
+        self._reading_focus = None
+        focus_verse = verses[0] if verses else None
+        if focus and verses:
+            for v in verses:
+                if (v.book_abbrev, v.chapter, v.verse) == focus:
+                    focus_verse = v
+                    break
+
         # Save current Window 3 state to history BEFORE clearing
-        # (This must happen before clearing so we save the OLD verses, not the new ones)
-        if verses:
-            first_verse = verses[0]
-            new_verse_reference = f"{first_verse.book_abbrev} {first_verse.chapter}:{first_verse.verse}"
+        # (This must happen before clearing so we save the OLD verses, not the new ones).
+        # Only a cross-reference adds to the Go Back trail; a verse clicked in the
+        # Search Results starts a new trail.
+        from_search = getattr(self, '_reading_from_search', False)
+        self._reading_from_search = False
+        if from_search:
+            self.cross_ref_history = []
+        elif verses:
+            new_verse_reference = f"{focus_verse.book_abbrev} {focus_verse.chapter}:{focus_verse.verse}"
             self.save_window3_to_history_before_update(new_verse_reference)
 
         # Clear reading window
@@ -4419,6 +4601,13 @@ class BibleSearchProgram(QMainWindow):
                     break
             self.reading_section.translation_label.setText(translation_name)
             self.debug_print(f"✓ Updated Reading Window translation label: {translation_name}")
+        if verses:
+            self.set_reading_version_box(verses[0].translation)
+            first = verses[0]
+            self._reading_current = (first.translation, first.book_abbrev, first.chapter, first.verse,
+                                     (focus_verse.book_abbrev, focus_verse.chapter, focus_verse.verse))
+        elif focus:
+            self.set_message("⚠️ That passage is not in the chosen version")
 
         # Add verses to reading window and immediately apply font to each
         from PyQt6.QtGui import QFont
@@ -4458,18 +4647,22 @@ class BibleSearchProgram(QMainWindow):
                 verse_widget.set_highlighted(False)
                 list_item.setBackground(QBrush(QColor(255, 255, 255)))  # White
 
+            # Highlight the clicked verse; the list starts at the first verse
+            # shown (up to two verses before it), which is scrolled to the top
+            focus_id = focus_verse.verse_id
             first_verse_id = verses[0].verse_id
-            if first_verse_id in self.verse_lists['reading'].verse_items:
+            if focus_id in self.verse_lists['reading'].verse_items:
                 # verse_items now returns (QListWidgetItem, VerseItemWidget) tuple
-                item, verse_widget = self.verse_lists['reading'].verse_items[first_verse_id]
+                item, verse_widget = self.verse_lists['reading'].verse_items[focus_id]
                 verse_widget.set_highlighted(True)
                 # Set blue background on the QListWidgetItem
                 item.setBackground(QBrush(QColor(214, 233, 255)))  # #D6E9FF blue tint
-                # Scroll to make the highlighted verse visible at the top
+            if first_verse_id in self.verse_lists['reading'].verse_items:
+                # Scroll so the verses before the clicked one show at the top
                 self.verse_lists['reading'].scroll_to_verse(first_verse_id)
 
             # Load cross-references for the clicked verse
-            first_verse = verses[0]
+            first_verse = focus_verse
             verse_reference = f"{first_verse.book_abbrev} {first_verse.chapter}:{first_verse.verse}"
             self.update_cross_references_dropdown(verse_reference)
             self.debug_print(f"🔗 Loading cross-references for {verse_reference}")
@@ -4766,6 +4959,12 @@ class BibleSearchProgram(QMainWindow):
             <tr><td><b>Plus sign</b></td>
                 <td>new + spirit means new AND spirit</td>
                 <td>Search box</td></tr>
+            <tr><td><b>Paragraph format</b></td>
+                <td>Copies, exports and prints a run of verses as one paragraph: the first verse has its full reference (Gen 3:1), the rest only their number (2, 3 ...)</td>
+                <td>Settings, under Copy &amp; Export Options (with the translation code choice)</td></tr>
+            <tr><td><b>No blank lines</b></td>
+                <td>Copies, exports and prints verses (or paragraphs) one under another, with no blank line between them</td>
+                <td>Settings, under Copy &amp; Export Options: Remove blank lines between verses and paragraphs</td></tr>
             <tr><td><b>Word Window</b></td>
                 <td>Finds all your search words within a set number of words, even when they run on into the next verse or verses</td>
                 <td><b>Word Window</b> box and number, right of the search box</td></tr>
@@ -6925,7 +7124,7 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
             pass
         return False
 
-    def copy_text_to_clipboard(self, text):
+    def copy_text_to_clipboard(self, text, html=None):
         """
         Put text on the clipboard so that ANY program can paste it.
 
@@ -6942,12 +7141,24 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
 
         Args:
             text (str): The text to place on the clipboard
+            html (str): Optional formatted copy of the same text, for word
+                processors. It is set together with the text in ONE clipboard
+                entry (setting the clipboard twice can leave it empty for
+                other programs). Under WSL it is left out: only plain text
+                crosses reliably to Windows.
         """
         from PyQt6.QtWidgets import QApplication
+        from PyQt6.QtCore import QMimeData
 
         # Always set the Qt clipboard (covers native Windows/Linux and
         # pasting into other Linux applications under WSL)
-        QApplication.clipboard().setText(text)
+        if html and not self.running_under_wsl():
+            mime = QMimeData()
+            mime.setText(text)
+            mime.setHtml(html)
+            QApplication.clipboard().setMimeData(mime)
+        else:
+            QApplication.clipboard().setText(text)
 
         # Under WSL, mirror the text to the Windows clipboard as well
         if self.running_under_wsl():
@@ -7000,29 +7211,38 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
             self.set_message("No verses selected to copy")
             return
 
-        # Build clipboard text
-        text_lines = []
+        # Gather the checked verses, in the window's order
+        import verse_format
+        verses = []
         for verse_id in selected:
             if verse_id in verse_list.verse_items:
                 # verse_items returns (QListWidgetItem, VerseItemWidget) tuple
                 list_item, verse_widget = verse_list.verse_items[verse_id]
-                # Honor the Settings toggle: include or leave off the
-                # 3-letter translation code in the copied reference
-                ref = verse_widget.get_verse_reference(self.include_translation_code)
-                # Remove ALL highlight markers before copying. This covers
-                # both [word] and the wildcard form [base]{variation}; the
-                # old code only removed the square brackets, so wildcard
-                # matches were copied as "lov{ed}" instead of "loved".
-                clean_text = verse_widget.get_clean_text()
-                text_lines.append(f"{ref} {clean_text}")
+                verses.append({
+                    'translation': verse_widget.translation,
+                    'book': verse_widget.book_abbrev,
+                    'chapter': verse_widget.chapter,
+                    'verse': verse_widget.verse_number,
+                    # Remove ALL highlight markers before copying. This covers
+                    # both [word] and the wildcard form [base]{variation}.
+                    'text': verse_widget.get_clean_text(),
+                })
 
-        if not text_lines:
+        if not verses:
             self.set_message("No verses to copy")
             return
 
+        # Lay them out as the Settings say: with or without the translation
+        # code, one verse per line (list) or a run of verses per paragraph
+        blocks = verse_format.blocks(verses, self.include_translation_code, self.paragraph_format)
+        text_lines = [verse_format.plain_text(b) for b in blocks]
+        # Paragraphs are kept apart by a blank line, list lines are not, unless
+        # "Remove blank lines" is ticked: then every block starts on the next line
+        gap = "\n\n" if (self.paragraph_format and not self.remove_blank_lines) else "\n"
+        clipboard_text = gap.join(text_lines)
+
         # Check size limits: warn if more than 50 verses or 50KB
-        clipboard_text = "\n".join(text_lines)
-        verse_count = len(text_lines)
+        verse_count = len(verses)
         text_size_kb = len(clipboard_text.encode('utf-8')) / 1024
 
         # Warn if too much data
@@ -7049,8 +7269,17 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
             if reply == QMessageBox.StandardButton.No:
                 return
 
+        # Word processors paste each plain-text line as a paragraph with space
+        # after it, which looks like a blank line between verses. With "Remove
+        # blank lines" ticked an HTML copy is added in which the verses are
+        # lines of ONE paragraph, so they paste without those gaps.
+        html_text = None
+        if self.remove_blank_lines:
+            from html import escape
+            html_text = '<p style="margin:0">' + '<br>'.join(escape(l) for l in text_lines) + '</p>'
+
         # Copy to clipboard (handles the WSL -> Windows bridge too)
-        self.copy_text_to_clipboard(clipboard_text)
+        self.copy_text_to_clipboard(clipboard_text, html_text)
         self.debug_print(f"📋 Copied to clipboard:")
         self.debug_print(f"   First verse: {text_lines[0][:100]}..." if text_lines else "   (empty)")
 
@@ -7215,6 +7444,15 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
                     self.unique_verse_cb.setChecked(checkboxes.get('unique_verse', False))
                 if hasattr(self, 'abbreviate_results_cb'):
                     self.abbreviate_results_cb.setChecked(checkboxes.get('abbreviate_results', False))
+                if hasattr(self, 'reading_hold_cb'):
+                    held = checkboxes.get('reading_hold_translation')
+                    if checkboxes.get('reading_hold') and held:
+                        self.populate_reading_versions()
+                        self.set_reading_version_box(held)
+                        self.reading_hold_cb.blockSignals(True)
+                        self.reading_hold_cb.setChecked(True)
+                        self.reading_hold_cb.blockSignals(False)
+                        self.reading_hold_translation = held
                 if hasattr(self, 'word_window_cb'):
                     # The size first, so it is there when the box is ticked
                     self.word_window_input.setText(str(checkboxes.get('word_window_size', 10)))
@@ -7239,6 +7477,10 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
             # Restore the "include translation code when copying/exporting"
             # setting (defaults to True when not present in the config)
             self.include_translation_code = config.get('include_translation_code', True)
+            # Restore paragraph format for copy/export/print (off when not saved)
+            self.paragraph_format = config.get('paragraph_format', False)
+            # Restore "no blank lines between verses" (off when not saved)
+            self.remove_blank_lines = config.get('remove_blank_lines', False)
             self.debug_print(f"✓ Restored include_translation_code: {self.include_translation_code}")
 
             # Restore the Compare search "hide routine differences" setting
@@ -7321,7 +7563,9 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
                 'unique_verse': self.unique_verse_cb.isChecked(),
                 'abbreviate_results': self.abbreviate_results_cb.isChecked(),
                 'word_window': self.word_window_cb.isChecked(),
-                'word_window_size': int(self.word_window_input.text()) if self.word_window_input.text().isdigit() else 10
+                'word_window_size': int(self.word_window_input.text()) if self.word_window_input.text().isdigit() else 10,
+                'reading_hold': self.reading_hold_cb.isChecked(),
+                'reading_hold_translation': self.reading_hold_translation
             },
             'font_settings': {
                 'title_font_size': self.title_font_size,
@@ -7330,6 +7574,10 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
             # Whether copied/exported verse references include the
             # 3-letter translation code (Settings dialog toggle)
             'include_translation_code': self.include_translation_code,
+            # Copy/export/print in paragraph format (Settings dialog toggle)
+            'paragraph_format': self.paragraph_format,
+            # List format without blank lines between verses (Settings toggle)
+            'remove_blank_lines': self.remove_blank_lines,
             # Compare search: fold thee/you, hath/has, LORD/Jehovah etc.
             'compare_hide_routine': self.compare_hide_routine,
             'results_batch_size': self.results_batch_size,
@@ -7645,6 +7893,8 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
                     translation_name = trans.full_name
                     break
             self.reading_section.translation_label.setText(translation_name)
+        if verse_list_state:
+            self.set_reading_version_box(verse_list_state[0]['translation'])
 
         self.debug_print(f"✓ Restored {len(verse_list_state)} verses to Window 3")
 
@@ -7729,8 +7979,8 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
         try:
             import sqlite3
 
-            # Use KJV as default translation for cross-references
-            translation = "KJV"
+            # Use KJV as default translation for cross-references (or the held version)
+            translation = self.reading_translation_for("KJV")
 
             # Parse book, chapter, verse from reference
             # Format: "Book Chapter:Verse" or "Book Chapter:Verse-EndVerse"
@@ -7774,6 +8024,8 @@ PRESS, L.L.C. ALL RIGHTS RESERVED.""")
             self.debug_print(f"   Parsed: {translation} {book_abbrev} {chapter}:{verse}")
 
             # Load context verses for this reference in the reading window
+            # (the reference itself stays at the top and is highlighted)
+            self._reading_focus = None
             self.search_controller.load_context(
                 translation=translation,
                 book=book_abbrev,
