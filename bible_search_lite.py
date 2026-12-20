@@ -387,6 +387,7 @@ class BibleSearchProgram(QMainWindow):
         self.current_word_window = 0   # word window size of the last search (0 = off)
         self.filtered_words = None  # None means no filter, list means filter active
         self.available_word_variations = 0  # Count of available word variations for filter
+        self.filter_query = None  # The search text the word filter was chosen for
 
         # Cross-reference history for "Go Back" functionality
         # Each entry is: (verse_reference, references_list, verse_list_state)
@@ -1083,6 +1084,7 @@ class BibleSearchProgram(QMainWindow):
 
         # Connect signal to update search button style when text changes
         self.search_input.lineEdit().textChanged.connect(self.update_search_button_style)
+        self.search_input.lineEdit().textChanged.connect(self.on_search_text_changed_for_filter)
 
         # Pressing Enter in the search box runs the search, exactly the same
         # as clicking the Search button (both call perform_search).
@@ -1605,7 +1607,12 @@ class BibleSearchProgram(QMainWindow):
         if self.filtered_words is not None and len(self.filtered_words) > 0:
             # Filter is active - highlight the button and show count
             word_count = len(self.filtered_words)
-            self.filter_button.setText(f"Filter ({word_count})")
+            total = getattr(self, 'available_word_variations', 0)
+            if total > 0:
+                # e.g. "Filter (2 of 14)": 2 words chosen out of 14 found
+                self.filter_button.setText(f"Filter ({word_count} of {total})")
+            else:
+                self.filter_button.setText(f"Filter ({word_count})")
             self.filter_button.setStyleSheet(self.get_button_style(active=True))
             self.debug_print(f"🟢 Filter button highlighted - {word_count} word(s) active")
         else:
@@ -1616,6 +1623,40 @@ class BibleSearchProgram(QMainWindow):
                 self.filter_button.setText("Filter")
             self.filter_button.setStyleSheet(self.get_button_style(active=False))
             self.debug_print("⚪ Filter button normal - no filter active")
+
+    def set_word_filter(self, words):
+        """Keep the words chosen in the Filter window.
+
+        The choice is kept for every search of the same search text, so
+        the Filter window shows the same ticks when opened again. It is
+        cleared when the search text is changed or Clear is clicked.
+        """
+        self.filtered_words = list(words) if words else None
+        self.filter_query = self.search_input.currentText().strip() if words else None
+        self.update_filter_button_state()
+
+    def clear_word_filter(self):
+        """Forget the Filter choice and set the button back to plain "Filter"."""
+        self.filtered_words = None
+        self.filter_query = None
+        self.available_word_variations = 0
+        self._cached_word_counts = None
+        self.update_filter_button_state()
+
+    def on_search_text_changed_for_filter(self, text):
+        """New search text means a new search, so the old Filter choice goes."""
+        if getattr(self, '_refilling_search_box', False):
+            return
+        if self.filtered_words is None and not self.available_word_variations:
+            return
+        # Same text as the filter was chosen for: keep it
+        if self.filter_query is not None and text.strip() == self.filter_query:
+            return
+        # The filter count belongs to the last search; once the text
+        # differs from that search it no longer applies either.
+        if self.filter_query is None and text.strip() == getattr(self, 'current_search_query', None):
+            return
+        self.clear_word_filter()
 
     def update_search_button_style(self):
         """Update search button style based on whether search box has text"""
@@ -1854,9 +1895,7 @@ class BibleSearchProgram(QMainWindow):
         self.load_more_btn.setVisible(False)
 
         # Clear filter state and reset filter button
-        self.filtered_words = None
-        self.available_word_variations = 0
-        self.update_filter_button_state()
+        self.clear_word_filter()
 
         # Reset book filter to "All Books"
         self.select_book_filter("All Books")
@@ -2632,16 +2671,15 @@ class BibleSearchProgram(QMainWindow):
 
         self.debug_print("📦 Opening SearchFilterDialog...")
         # Show the filter dialog and store reference for toggle behavior
-        self.filter_dialog = SearchFilterDialog(self, word_counts)
+        # Words chosen earlier for this same search are shown ticked,
+        # the rest unticked (all ticked when no filter is set)
+        self.filter_dialog = SearchFilterDialog(self, word_counts, self.filtered_words)
         if self.filter_dialog.exec():
             # Get selected words
             selected_words = self.filter_dialog.get_selected_words()
 
-            # Store filtered words for the next search
-            self.filtered_words = selected_words if selected_words else None
-
-            # Update the Filter button appearance based on filter state
-            self.update_filter_button_state()
+            # Keep the choice for this search text until it changes
+            self.set_word_filter(selected_words)
 
             # Display message about filter
             if self.filtered_words:
@@ -4031,10 +4069,16 @@ class BibleSearchProgram(QMainWindow):
             if len(self.search_history) > 50:
                 self.search_history = self.search_history[:50]
 
-            # Update the combo box to match search_history
-            self.search_input.clear()
-            self.search_input.addItems(self.search_history)
-            self.search_input.setCurrentIndex(0)
+            # Update the combo box to match search_history. The box is
+            # emptied and refilled with the same text, which is not the
+            # user typing, so the Filter choice is left alone meanwhile.
+            self._refilling_search_box = True
+            try:
+                self.search_input.clear()
+                self.search_input.addItems(self.search_history)
+                self.search_input.setCurrentIndex(0)
+            finally:
+                self._refilling_search_box = False
 
             # Save config with updated search history
             try:
@@ -4164,11 +4208,9 @@ class BibleSearchProgram(QMainWindow):
             self.available_word_variations = len(word_counts)
             self.debug_print(f"📊 Updated available word variations: {self.available_word_variations}")
 
-        # Clear filter after one use - turn off green button
-        # User can click Filter again if they want to reapply or change filter
-        if self.filtered_words is not None:
-            self.debug_print(f"🔄 Clearing filter after use (was: {self.filtered_words})")
-            self.filtered_words = None
+        # The filter is kept for further searches of the same text, so the
+        # Filter window opens with the same ticks. It is cleared when the
+        # search text changes (on_search_text_changed_for_filter) or by Clear.
         self.update_filter_button_state()
 
     def build_compare_verses(self, verses):

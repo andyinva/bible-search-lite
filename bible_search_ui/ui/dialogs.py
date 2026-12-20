@@ -790,7 +790,7 @@ class SearchFilterDialog(QDialog):
         ...     # Re-filter search results using selected_words
     """
 
-    def __init__(self, parent, word_counts):
+    def __init__(self, parent, word_counts, selected_words=None):
         """
         Initialize the search filter dialog.
 
@@ -798,9 +798,12 @@ class SearchFilterDialog(QDialog):
             parent (QWidget): Parent window
             word_counts (dict): Dictionary mapping words to their occurrence counts
                 Example: {"Send": 15, "Sending": 10, "Sent": 25}
+            selected_words (list): Words chosen last time for this search.
+                Only these are ticked. None ticks every word.
         """
         super().__init__(parent)
         self.word_counts = word_counts
+        self.selected_words = set(selected_words) if selected_words else None
         self.checkboxes = {}  # Map word -> checkbox widget
         self.setup_ui()
 
@@ -850,7 +853,8 @@ class SearchFilterDialog(QDialog):
         for word in sorted_words:
             count = self.word_counts[word]
             cb = QCheckBox(f"{word} ({count})")
-            cb.setChecked(True)  # All checked by default
+            # All checked by default, or only the words chosen last time
+            cb.setChecked(self.selected_words is None or word in self.selected_words)
             cb.setStyleSheet("padding: 3px;")
             self.checkboxes[word] = cb
             container_layout.addWidget(cb)
@@ -926,8 +930,11 @@ class SearchFilterDialog(QDialog):
         # Get selected words
         selected_words = self.get_selected_words()
 
-        # Store the filter in the parent window
-        if hasattr(self.parent(), 'filtered_words'):
+        # Store the filter in the parent window (kept for this search text)
+        if hasattr(self.parent(), 'set_word_filter'):
+            self.parent().set_word_filter(selected_words)
+            self.parent().perform_search()
+        elif hasattr(self.parent(), 'filtered_words'):
             self.parent().filtered_words = selected_words if selected_words else None
 
             # Update filter button state
