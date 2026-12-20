@@ -428,22 +428,39 @@ class BibleSearchProgram(QMainWindow):
         if len(self.message_log) % 100 == 0:
             self.cleanup_old_messages()
 
-    def set_message(self, message):
-        """Add message to scrollable message history and log it"""
+    def set_message(self, message, error=False):
+        """Add message to scrollable message history and log it.
+
+        error=True shows the message in red. It is used only when the
+        search request itself was written wrongly (for example a wildcard
+        without quotation marks), so red always means "fix the search".
+        """
+        from PyQt6.QtGui import QTextCursor, QTextCharFormat
+
         if not message:  # Empty message clears the display
             self.message_label.setPlainText("")
         else:
-            # Get current text
             current_text = self.message_label.toPlainText()
 
-            # If there's already text, add a separator
-            if current_text and current_text != "Ready to search the Bible...":
-                new_text = current_text + "\n" + message
-            else:
-                new_text = message
+            # The starting text is replaced rather than kept
+            if current_text == "Ready to search the Bible...":
+                self.message_label.setPlainText("")
+                current_text = ""
 
-            # Update the text
-            self.message_label.setPlainText(new_text)
+            # Plain format for normal messages, red for search mistakes
+            text_format = QTextCharFormat()
+            if error:
+                text_format.setForeground(QColor("#d00000"))
+            else:
+                text_format.setForeground(self.message_label.palette().text())
+
+            # Add the message at the end, keeping the colours of earlier lines
+            cursor = self.message_label.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            if current_text:
+                cursor.insertText("\n", QTextCharFormat())
+            cursor.insertText(message, text_format)
+            self.message_label.setTextCursor(cursor)
 
             # Auto-scroll to bottom to show newest message
             scrollbar = self.message_label.verticalScrollBar()
@@ -3642,9 +3659,13 @@ class BibleSearchProgram(QMainWindow):
         self.debug_print(f"🔍 SEARCH BUTTON CLICKED")
         self.debug_print(f"{'='*60}")
 
+        # A new search always starts with an empty Search Results window,
+        # so old results are never left showing after a mistake.
+        self.verse_lists['search'].clear_verses()
+
         search_term = self.search_input.currentText().strip()
         if not search_term:
-            self.set_message("Please enter search terms")
+            self.set_message("Please enter search terms", error=True)
             self.debug_print("❌ No search term entered")
             return
 
@@ -3673,7 +3694,7 @@ class BibleSearchProgram(QMainWindow):
             wildcard_match = re.search(r'(\w*[*?]+\w*)', unquoted_portion)
             if wildcard_match:
                 term = wildcard_match.group(1)
-                self.set_message(f"💡 Wildcards (* or ?) need quotation marks to work. Try: \"{term}\"")
+                self.set_message(f"💡 Wildcards (* or ?) need quotation marks to work. Try: \"{term}\"", error=True)
                 self.debug_print(f"⚠️  Unquoted wildcard detected: {term}")
                 return
 
@@ -3681,15 +3702,15 @@ class BibleSearchProgram(QMainWindow):
         word_window = self.get_word_window()
         if word_window and not is_reference:
             if self.word_window_cb.isChecked() and not self.word_window_input.text().strip():
-                self.set_message("💡 Enter a word window size (1 to 99) in the box beside Word Window")
+                self.set_message("💡 Enter a word window size (1 to 99) in the box beside Word Window", error=True)
                 return
             try:
                 self.search_controller.bible_search.window_terms(search_term)
             except ValueError as e:
-                self.set_message(f"💡 {e}")
+                self.set_message(f"💡 {e}", error=True)
                 return
         elif self.word_window_cb.isChecked() and not is_reference and not self.word_window_input.text().strip():
-            self.set_message("💡 Enter a word window size (1 to 99) in the box beside Word Window")
+            self.set_message("💡 Enter a word window size (1 to 99) in the box beside Word Window", error=True)
             return
         # A verse reference search never uses the window
         self.current_word_window = 0 if is_reference else word_window
@@ -3800,7 +3821,7 @@ class BibleSearchProgram(QMainWindow):
             self.debug_print(f"❌ ERROR in search_controller.search(): {e}")
             import traceback
             traceback.print_exc()
-            self.set_message(f"Search error: {e}")
+            self.set_message(f"Search error: {e}", error=True)
 
         # Keep filtered_words active until user clicks Filter again or clears it
         # (filter persists across multiple searches)
@@ -4431,7 +4452,10 @@ class BibleSearchProgram(QMainWindow):
 
     def on_search_failed(self, error_message):
         """Handle search failure"""
-        self.set_message(f"Search error: {error_message}")
+        # Failing to load the Reading window is not a search mistake,
+        # so only real search errors are shown in red.
+        is_search_error = not error_message.startswith("Failed to load context")
+        self.set_message(f"Search error: {error_message}", error=is_search_error)
         self.debug_print(f"Search error details: {error_message}")
 
     def on_search_status(self, message):
@@ -4441,6 +4465,11 @@ class BibleSearchProgram(QMainWindow):
         # Get counts from search_controller
         # IMPORTANT: all_search_results might be deduplicated if Unique Verse checkbox is checked
         # So we need to get the ORIGINAL total_count from metadata
+        # A search error is already shown in red by on_search_failed,
+        # so the same line is not repeated here in black.
+        if message.startswith("Search error:"):
+            return
+
         if not self.search_controller.all_search_results:
             self.set_message(message)
             return
